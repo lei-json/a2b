@@ -1,0 +1,6 @@
+*.gpkg-wal
+*.gpkg-shm
+*.aux.xml
+map/plans/warped/*_full.tif
+build/
+build.tmp/
