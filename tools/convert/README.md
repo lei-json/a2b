@@ -14,6 +14,85 @@ conda run -n a2b python -m pytest -q
 
 Close QGIS first. While QGIS has a floor file open, its latest edits sit in `*.gpkg-wal`, and the tool would read stale data.
 
+## Using the package
+
+Consumers need only the package, not this tool.
+
+**Get it**
+- From CI: GitHub → Actions → **map** → latest run → artifact **`a2b-map-package`**. It holds `a2b_map.sqlite` and `floorplans/<floor>.png`.
+- Or build it locally (see Running) into `build/`.
+- Never commit `build/`. To ship a package in the app, copy it in deliberately and name its `package_version` in the commit message.
+
+**Open and verify**
+- Open read-only and immutable: `file:a2b_map.sqlite?immutable=1` with `SQLITE_OPEN_READONLY | SQLITE_OPEN_URI`.
+- Reject the file unless the manifest's `schema_version` is `1` and its `checksum` equals `checksum_v1` computed over the tables (`a2b_convert/checksum.py` is the reference; Swift checks itself against `tests/vectors/checksum_v1.sqlite`).
+- Read coordinates, `level` and lengths as `Double`, never `Float`. Branch on the stored type (`sqlite3_column_type`), not the declared one.
+
+**Route**
+- The graph is `nodes` (`x`, `y` in UTM metres, `floor_id`, `level`, `kind`, `ref_id`) and `edges` (`from_node` → `to_node`, `length_m`, `kind`, `access`, `step_free`, `min_clear_width_m`, `exit_only`, `shape`, bearings).
+- Edges are two-way, except that `exit_only = 1` may only be walked from → to.
+- Filter edges to the user's needs:
+  - A normal route uses `access = 'public'` only.
+  - A step-free route also needs `step_free = 1`.
+  - A width-limited route skips an edge whose `min_clear_width_m` is too small. NULL means "not surveyed", not "wide".
+- Take a transition's cost from its `transition_type` (proposal 4.8.1; e.g. 2.5 s per side of a connector).
+- Destinations:
+  - A room is `SELECT node_id FROM rooms WHERE room_id = 'GGBL-1571'`. A suite member returns its parent's node.
+  - For search, normalise the query like `alias_key()` and look it up in `aliases.alias_key`.
+  - A room with `access = 'private'` sits on a private corridor; hide it or warn.
+  - The `entrances` table has `lat` and `lon` for the outdoor handoff.
+
+**Draw and announce**
+- Draw each floor's PNG over `floors.image_left/bottom/right/top`.
+- Draw paths from `edges.shape` (`'x y;x y;…'`, from → to order; reverse it when walking to → from).
+- For a turn, compare the incoming edge's `end_bearing_deg` with the outgoing edge's `start_bearing_deg`, adding 180° to an edge walked backwards.
+- A crossing is transition → `kind = 'connector'` edge(s) → transition, all with one `ref_id`. Announce `take_connector` on the first connector edge, and the new building and floor where `floor_id` changes.
+- Count junction degree from edges, leaving out `spur` and `transition` edges.
+
+**Don't rely on**
+- Placeholder columns: `rooms.space_type` (always `other`), `entrances.entrance_class` (always `main`) and every `entry` (always `open`) carry no information yet (D11).
+- `node_id` and `edge_id` across map edits. They are stable for identical input, but any map change can renumber them, so store `room_id` and `entrance_id` instead.
+- Coverage beyond Dow 2 and GGBL 1. There are no stairs or elevators yet, and joins to untraced floors such as `GGBL1-EECS2` are absent.
+
+**Smoke test.** This routes a Dow 2 room to a GGBL 1 room through the DOW2-GGBL1 doorway. The cost is a stand-in (metres plus 2.5 per transition), not the proposal's cost model. Run it from the repo root after a build:
+
+```python
+import heapq, sqlite3
+
+con = sqlite3.connect("file:build/a2b_map.sqlite?immutable=1", uri=True)
+node = lambda room_id: con.execute("SELECT node_id FROM rooms WHERE room_id = ?", (room_id,)).fetchone()[0]
+
+adj = {}
+for e, a, b, length, kind, access, exit_only in con.execute(
+        "SELECT edge_id, from_node, to_node, length_m, kind, access, exit_only FROM edges"):
+    if access != "public":
+        continue
+    cost = length + (2.5 if kind == "transition" else 0)
+    adj.setdefault(a, []).append((b, cost, e))
+    if not exit_only:
+        adj.setdefault(b, []).append((a, cost, e))
+
+src, dst = node("DOW-2150"), node("GGBL-1571")
+dist, prev, pq = {src: 0}, {}, [(0, src)]
+while pq:
+    d, n = heapq.heappop(pq)
+    if n == dst:
+        break
+    for m, c, e in adj.get(n, []):
+        if d + c < dist.get(m, float("inf")):
+            dist[m], prev[m] = d + c, (n, e)
+            heapq.heappush(pq, (d + c, m))
+
+path, n = [], dst
+while n != src:
+    n, e = prev[n]
+    path.append(e)
+crossing = [con.execute("SELECT kind, ref_id FROM edges WHERE edge_id = ?", (e,)).fetchone() for e in reversed(path)]
+print(f"cost {dist[dst]:.1f}, {len(path)} edges, crossing:", [c for c in crossing if c[1] == "DOW2-GGBL1"])
+```
+
+The expected output ends with the transition, connector and transition edges of `DOW2-GGBL1`.
+
 ## Pipeline
 
 ```
