@@ -1,0 +1,3 @@
+building,floor_label,level,floor_height_m,floorplan_file,notes
+DOW,2,2,4.0,DOW_2.png,doorway join to GGBL 1 (DOW2-GGBL1)
+GGBL,1,2,4.0,GGBL_1.png,

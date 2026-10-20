@@ -1,0 +1,9 @@
+[project]
+name = "a2b-convert"
+version = "0.1.0"
+description = "Converts traced A2B floor GeoPackages into the SQLite map package"
+requires-python = ">=3.14"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]
