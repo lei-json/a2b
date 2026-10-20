@@ -1,0 +1,9 @@
+name: a2b
+channels:
+  - conda-forge
+dependencies:
+  - python=3.14
+  - gdal=3.13.3
+  - shapely>=2.1
+  - pyproj>=3.7
+  - pytest>=8
