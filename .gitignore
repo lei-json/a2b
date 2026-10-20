@@ -4,3 +4,5 @@
 map/plans/warped/*_full.tif
 build/
 build.tmp/
+__pycache__/
+.pytest_cache/

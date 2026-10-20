@@ -1,0 +1,34 @@
+name: map
+
+on:
+  push:
+    paths: ["map/**", "tools/convert/**", ".github/workflows/map.yml"]
+  pull_request:
+    paths: ["map/**", "tools/convert/**", ".github/workflows/map.yml"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+        working-directory: tools/convert
+    steps:
+      - uses: actions/checkout@v5
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          environment-file: tools/convert/environment.yml
+          activate-environment: a2b
+      - run: pytest -q
+      - run: python -m a2b_convert build --build-number ${{ github.run_number }}
+      - name: Determinism (4.5.1)
+        run: |
+          sum() { python -c "import sqlite3; print(sqlite3.connect('../../build/a2b_map.sqlite').execute(\"SELECT value FROM manifest WHERE key = 'checksum'\").fetchone()[0])"; }
+          first=$(sum)
+          python -m a2b_convert build --build-number ${{ github.run_number }}
+          test "$first" = "$(sum)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a2b-map-package
+          path: build/
