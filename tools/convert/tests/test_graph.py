@@ -66,8 +66,8 @@ def test_every_feature_imported_once(tmp_path):
     tables = derive(write_root(tmp_path, world))
     lengths = {}
     for e in tables["edges"]:
-        if e["source"]:
-            key = (e["source"].file, e["source"].fid)
+        if e["source_line"]:
+            key = (e["source_line"].file, e["source_line"].fid)
             lengths[key] = lengths.get(key, 0) + e["length_m"]
     for stem, features in world.items():
         hallways = [f for f in features if f[0] == "hallways"]
@@ -276,3 +276,58 @@ def test_entrance_exit_only_defaults_to_no(tmp_path, exit_only, expected):
     world["GGBL_1"][-1] = entrance(40, 0, "GGBL-E-MAIN", exit_only=exit_only)
     con = built(tmp_path, world)
     assert con.execute("SELECT exit_only FROM edges WHERE transition_type = 'entrance'").fetchone()[0] == expected
+
+
+def test_covered_is_carried_from_the_line(tmp_path):
+    """Only outdoor lines trace `covered`; an indoor line leaves it empty and its edges are covered."""
+    world = clean()
+    world["DOW_2"].append(hall((0, 0), (0, -5), kind="outdoor", covered="no"))
+    con = built(tmp_path, world)
+    assert dict(con.execute("SELECT kind, min(covered) FROM edges GROUP BY kind").fetchall()) == {
+        "outdoor": 0, "corridor": 1, "spur": 1, "transition": 1, "connector": 1}
+
+
+def test_loop_touching_the_network_at_one_vertex_survives(tmp_path):
+    """A closed loop whose only cut is its start would collapse into one node; it must stay as edges."""
+    world = clean()
+    loop = ((10, 10), (14, 10), (14, 14), (10, 14), (10, 10))
+    world["DOW_2"].append(hall(*loop))
+    tables = derive(write_root(tmp_path, world))
+    loop_edges = [e for e in tables["edges"] if e["source_line"] and e["source_line"].fid == 3]
+    assert len(loop_edges) == 2 and sum(e["length_m"] for e in loop_edges) == pytest.approx(16.0)
+
+
+@pytest.mark.parametrize("no_reentry, rejected", [("yes", True), ("no", False)])
+def test_floor_behind_a_no_reentry_stair_is_one_way(tmp_path, no_reentry, rejected):
+    """DOW 3 is joined only by a stair whose DOW 3 landing locks from the stair side, so nobody can route into it."""
+    world = {"DOW_2": [hall((0, 0), (10, 0)), room(5, 0, "2101"), vert(10, 0, "DOW-STAIR-1", "stair")],
+             "DOW_3": [hall((0, 0), (10, 0)), room(5, 0, "3101"), vert(10, 0, "DOW-STAIR-1", "stair", no_reentry=no_reentry)]}
+    report = build(tmp_path, world, levels={"DOW_2": 2, "DOW_3": 3})
+    if rejected:
+        assert rules(report) == {"R18"} and "one direction" in report.problems[0].message
+        assert "DOW-3101" in report.problems[0].message
+    else:
+        assert report.problems == []
+
+
+def test_line_ending_on_its_own_middle_joins_itself(tmp_path):
+    """A lollipop: the stem's end at (10, 15) lies on the stem, so it must be a three-way junction, not a dead end."""
+    world = clean()
+    world["DOW_2"].append(hall((10, 10), (10, 20), (14, 20), (14, 15), (10, 15)))
+    con = built(tmp_path, world)
+    assert degree(con, node_at(con, 10, 15)["node_id"]) == 3
+
+
+def test_crossing_without_vertices_is_joined(tmp_path):
+    world = clean()
+    world["DOW_2"].append(hall((15, -3), (15, 3)))
+    report = build(tmp_path, world)
+    assert report.problems == [] and [w.rule for w in report.warnings] == ["W-cross"]
+    assert degree(package(tmp_path), node_at(package(tmp_path), 15, 0)["node_id"]) == 4
+
+
+def test_cut_off_gap_is_measured_to_the_corridor(tmp_path):
+    """The cut-off corridor ends 0.6 m from the main corridor's line, 4 m from its nearest node."""
+    world = {"DOW_2": [hall((0, 0), (20, 0)), room(2, 0, "2101"), hall((14, 0.6), (14, 10)), room(14, 5, "2102")]}
+    report = build(tmp_path, world)
+    assert rules(report) == {"R18"} and "closest gap 0.60 m" in report.problems[0].message

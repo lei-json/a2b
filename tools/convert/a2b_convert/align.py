@@ -1,68 +1,75 @@
-"""VCN-2: alignment. Every layer is already EPSG:32617, so this pairs and enriches rather than transforms."""
-from collections import defaultdict
+"""VCN-2: alignment. Every layer is already EPSG:32617, so this stage pairs and enriches rather than transforms: floor
+levels and image bounds, connector pairs and their owning side, the join-type check and the staged floorplan PNGs."""
 from pathlib import Path
 
 from osgeo import gdal
 
-from .load import Problem, Source, raster_path, read_raster
-from .validate import number, own_floor
+from .load import Problem, Source, connector_floors, floor_code, group_by, parse_float, raster_path, read_raster
 
 gdal.UseExceptions()
 
 
 def floor_rows(src: Source) -> dict[tuple[str, str], dict]:
-    """Package `floors` rows for every traced floor, keyed by (building, label)."""
-    rows = {(r["building"], r["floor_label"]): r for r in src.floors}
-    out = {}
-    for ff in src.files:
-        r = rows[ff.floor]
-        left, bottom, right, top = read_raster(raster_path(src.root, r["floorplan_file"]))["bounds"]
-        out[ff.floor] = {
-            "floor_id": f"{ff.building}-{ff.label}",
-            "building_id": ff.building,
-            "label": ff.label,
-            "level": number(r["level"]),
-            "floor_height_m": number(r["floor_height_m"]),
-            "floorplan_image": r["floorplan_file"],
+    """Package `floors` rows for every traced floor, keyed by (building, label). Untraced floors.csv rows are left out:
+    nothing in the package could reference them."""
+    csv_rows = {(row["building"], row["floor_label"]): row for row in src.floors}
+    floors = {}
+    for floor_file in src.files:
+        row = csv_rows[floor_file.floor]
+        left, bottom, right, top = read_raster(raster_path(src.root, row["floorplan_file"]))["bounds"]
+        floors[floor_file.floor] = {
+            "floor_id": f"{floor_file.building}-{floor_file.label}",
+            "building_id": floor_file.building,
+            "label": floor_file.label,
+            "level": parse_float(row["level"]),
+            "floor_height_m": parse_float(row["floor_height_m"]),
+            "floorplan_image": row["floorplan_file"],
             "image_left": left, "image_bottom": bottom, "image_right": right, "image_top": top,
         }
-    return out
+    return floors
 
 
-def connector_pairs(src: Source, floors) -> tuple[list[dict], list[Problem]]:
-    """Doorway joins with both points traced; the owning side (a) is the floor named first in the id."""
-    by_id = defaultdict(list)
-    for ff in src.files:
-        for f in ff.layers["connectors"]:
-            by_id[f.attrs["connector_id"]].append(f)
+def connector_pairs(src: Source, floors: dict) -> tuple[list[dict], list[Problem]]:
+    """Doorway joins with both sides traced (one-sided joins wait, D12). The owning side `a` is the floor named first
+    in the connector id. Both sides must share a level (R10)."""
+    connectors = [point for floor_file in src.files for point in floor_file.layers["connectors"]]
+    points_of = group_by(connectors, lambda point: point.attrs["connector_id"])
     pairs, problems = [], []
-    for cid, pts in sorted(by_id.items()):
-        if len(pts) != 2:
+    for connector_id, points in sorted(points_of.items()):
+        if len(points) != 2:
             continue
-        a, b = sorted(pts, key=lambda p: own_floor(p) != cid.split("-")[0])
-        fa, fb = floors[(a.attrs["building"], a.attrs["floor_label"])], floors[(b.attrs["building"], b.attrs["floor_label"])]
-        if fa["level"] != fb["level"]:
-            problems += [Problem(p.file, p.layer, p.fid, "R10", f"{cid} joins level {fa['level']:g} to level {fb['level']:g}") for p in pts]
-        pairs.append({"connector_id": cid, "a": a, "b": b, "floor_a": fa["floor_id"], "floor_b": fb["floor_id"], "level": fa["level"]})
+        owning_floor, _ = connector_floors(connector_id)
+        owner, far = sorted(points, key=lambda point: floor_code(point) != owning_floor)
+        owner_floor = floors[(owner.attrs["building"], owner.attrs["floor_label"])]
+        far_floor = floors[(far.attrs["building"], far.attrs["floor_label"])]
+        if owner_floor["level"] != far_floor["level"]:
+            message = f"{connector_id} joins level {owner_floor['level']:g} to level {far_floor['level']:g}"
+            problems += [Problem(point.file, point.layer, point.fid, "R10", message) for point in points]
+        pairs.append({"connector_id": connector_id, "a": owner, "b": far, "floor_a": owner_floor["floor_id"],
+                      "floor_b": far_floor["floor_id"], "level": owner_floor["level"]})
     return pairs, problems
 
 
 def bridge_problems(src: Source) -> list[Problem]:
-    # Bridge chains (D1) are built with the first traced bridge; until then a connector line cannot be routed.
-    return [
-        Problem(f.file, f.layer, f.fid, "R15", "kind = connector lines (bridge joins) are not supported yet; Dow–GGBL is a doorway join")
-        for ff in src.files for f in ff.layers["hallways"] if f.attrs.get("kind") == "connector"
-    ]
+    # Bridge chains (D1) are built with the first traced bridge; until then a connector line cannot be routed safely.
+    return [Problem(line.file, line.layer, line.fid, "R15",
+                    "kind = connector lines (bridge joins) are not supported yet; Dow–GGBL is a doorway join")
+            for floor_file in src.files for line in floor_file.layers["hallways"]
+            if line.attrs.get("kind") == "connector"]
 
 
-def write_floorplans(src: Source, floors, out: Path) -> None:
+def write_floorplans(src: Source, floors: dict, out: Path) -> None:
+    """The app draws each floor's PNG over the bounds in its `floors` row (4.2.1)."""
     out.mkdir(parents=True, exist_ok=True)
+    # PAM off: otherwise GDAL writes a .aux.xml beside each PNG, which the app bundle does not want.
     with gdal.config_options({"GDAL_PAM_ENABLED": "NO"}):
-        for r in floors.values():
-            gdal.Translate(str(out / r["floorplan_image"]), str(raster_path(src.root, r["floorplan_image"])), format="PNG")
+        for floor in floors.values():
+            image = floor["floorplan_image"]
+            gdal.Translate(str(out / image), str(raster_path(src.root, image)), format="PNG")
 
 
 def align(src: Source, stage: Path) -> tuple[dict, list[dict], list[Problem]]:
+    """PNGs are written only when VCN-2 passes, so a rejected build stages nothing it will throw away."""
     floors = floor_rows(src)
     pairs, problems = connector_pairs(src, floors)
     problems += bridge_problems(src)

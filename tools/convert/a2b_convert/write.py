@@ -4,13 +4,14 @@ import sqlite3
 import subprocess
 import tomllib
 import unicodedata
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
 import shapely
 
 from .checksum import TABLES, checksum
-from .load import Source
+from .load import EPSG, Source
 
 SCHEMA = Path(__file__).with_name("schema.sql").read_text()
 SCHEMA_VERSION = 1
@@ -22,56 +23,83 @@ def alias_key(alias: str) -> str:
     return re.sub(r"[\s.\-]", "", unicodedata.normalize("NFKC", alias).lower())
 
 
-def alias_rows(rooms) -> list[dict]:
-    return [{"alias_key": k, "room_id": r["room_id"], "source": "traced"}
-            for r in rooms for k in dict.fromkeys(alias_key(a) for a in (r.get("aliases") or "").split(";")) if k]
+def alias_rows(rooms: list[dict]) -> list[dict]:
+    """One row per distinct non-empty key per room; duplicates would break the (alias_key, room_id) primary key."""
+    rows = []
+    for room in rooms:
+        keys = dict.fromkeys(alias_key(alias) for alias in (room.get("aliases") or "").split(";"))
+        rows += [{"alias_key": key, "room_id": room["room_id"], "source": "traced"} for key in keys if key]
+    return rows
 
 
 def building_rows(src: Source) -> list[dict]:
-    names = {r["building_id"]: r["name"] for r in src.buildings}
-    out = []
-    for b in sorted({ff.building for ff in src.files}):
-        x0, y0, x1, y1 = shapely.total_bounds([f.geom for ff in src.files if ff.building == b for f in ff.layers["hallways"]])
-        out.append({"building_id": b, "name": names[b], "center_x": (x0 + x1) / 2, "center_y": (y0 + y1) / 2,
-                    "footprint": None, "indoor_mapped": 1, "destination_node_id": None})
-    return out
+    """Buildings with a floor file. footprint and destination_node_id wait for CX-1 and CX-A2."""
+    names = {row["building_id"]: row["name"] for row in src.buildings}
+    rows = []
+    for building in sorted({floor_file.building for floor_file in src.files}):
+        hallways = [line.geom for floor_file in src.files if floor_file.building == building
+                    for line in floor_file.layers["hallways"]]
+        left, bottom, right, top = shapely.total_bounds(hallways)
+        rows.append({"building_id": building, "name": names[building], "center_x": (left + right) / 2,
+                     "center_y": (bottom + top) / 2, "footprint": None, "indoor_mapped": 1,
+                     "destination_node_id": None})
+    return rows
 
 
-def insert(con, table, rows) -> None:
-    info = con.execute(f"PRAGMA table_info({table})").fetchall()
-    cols = [r[1] for r in info]
-    pk = [r[1] for r in sorted((r for r in info if r[5]), key=lambda r: r[5])]
-    rows = sorted(rows, key=lambda r: tuple(r[c] for c in pk))
-    con.executemany(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", [tuple(r.get(c) for c in cols) for r in rows])
+def insert(con: sqlite3.Connection, table: str, rows: list[dict]) -> None:
+    """Columns come from the live schema, so a row may carry build-only keys (node dicts, source lines) that are
+    not written; a schema column missing from a row raises KeyError instead of becoming a silent NULL. Rows go in
+    primary-key order (Package output step 3)."""
+    columns = con.execute(f"PRAGMA table_info({table})").fetchall()   # (cid, name, type, notnull, default, pk)
+    names = [column[1] for column in columns]
+    primary_key = [column[1] for column in sorted((c for c in columns if c[5]), key=lambda c: c[5])]
+    rows = sorted(rows, key=lambda row: tuple(row[name] for name in primary_key))
+    con.executemany(f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
+                    [tuple(row[name] for name in names) for row in rows])   # a missing column fails loudly
 
 
 def source_commit(root: Path) -> str:
+    """HEAD, marked -dirty when the map or the tool has uncommitted changes, so a package names its exact inputs."""
     git = lambda *args: subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
-    head = git("rev-parse", "HEAD")
+    try:
+        head = git("rev-parse", "HEAD")
+    except FileNotFoundError:   # no git installed
+        return "unknown"
     if head.returncode:
         return "unknown"
-    return head.stdout.strip() + ("-dirty" if git("status", "--porcelain", "--", "map", "tools/convert").stdout.strip() else "")
+    dirty = git("status", "--porcelain", "--", "map", "tools/convert").stdout.strip()
+    return head.stdout.strip() + ("-dirty" if dirty else "")
 
 
 def write(path: Path, src: Source, floors: dict, tables: dict, build_number: int) -> None:
-    data = tables | {"buildings": building_rows(src), "building_names": [], "floors": list(floors.values()), "aliases": alias_rows(tables["rooms"])}
-    con = sqlite3.connect(path, isolation_level=None)
+    data = tables | {"buildings": building_rows(src), "building_names": [], "floors": list(floors.values()),
+                     "aliases": alias_rows(tables["rooms"])}
+    # Closed even when a check raises: an open handle blocks renaming build.tmp/ on a Windows drive (WSL /mnt/c).
+    with closing(sqlite3.connect(path, isolation_level=None)) as con:
+        fill(con, path, data, src, build_number)
+
+
+def fill(con: sqlite3.Connection, path: Path, data: dict, src: Source, build_number: int) -> None:
+    """Package output steps 2 to 9: schema, one transaction, manifest with checksum, final checks, VACUUM."""
     con.executescript(SCHEMA)
+    # Never WAL: the app opens the package read-only and immutable.
     con.execute("PRAGMA journal_mode=DELETE")
     con.execute("PRAGMA foreign_keys=ON")
+    # One transaction; foreign keys are checked at COMMIT, so a suite member may sort before its parent.
     con.execute("BEGIN")
     con.execute("PRAGMA defer_foreign_keys=ON")
-    for t in TABLES:
-        insert(con, t, data[t])
+    for table in TABLES:
+        insert(con, table, data[table])
     con.execute("COMMIT")
 
+    # The manifest is excluded from the checksum, so built_at and source_commit never break determinism.
     now = datetime.now(UTC)
     manifest = {
         "package_version": f"{now:%Y.%m.%d}-{build_number}",
         "schema_version": str(SCHEMA_VERSION),
         "coverage": "skeletal",
-        "crs": "EPSG:32617",
-        "buildings": ",".join(r["building_id"] for r in data["buildings"]),
+        "crs": f"EPSG:{EPSG}",
+        "buildings": ",".join(row["building_id"] for row in data["buildings"]),
         "built_at": f"{now:%Y-%m-%dT%H:%M:%S}.{now.microsecond // 1000:03d}Z",
         "source_commit": source_commit(src.root),
         "tool_version": TOOL_VERSION,
@@ -86,4 +114,3 @@ def write(path: Path, src: Source, floors: dict, tables: dict, build_number: int
     if (ok := con.execute("PRAGMA integrity_check").fetchone()[0]) != "ok":
         raise RuntimeError(f"integrity_check failed: {ok}")
     con.execute("VACUUM")
-    con.close()

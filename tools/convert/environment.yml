@@ -3,7 +3,12 @@ channels:
   - conda-forge
 dependencies:
   - python=3.14
+  # Pinned exactly: every float in the package checksum comes from these (GEOS and shapely for projection and
+  # lengths, numpy for offsets, PROJ and pyproj for entrance lat/lon), so builds must match across machines (4.5.1).
   - gdal=3.13.3
-  - shapely>=2.1
-  - pyproj>=3.7
+  - geos=3.14.1
+  - shapely=2.2.0
+  - numpy=2.5.4
+  - proj=9.9.0
+  - pyproj=3.8.0
   - pytest>=8

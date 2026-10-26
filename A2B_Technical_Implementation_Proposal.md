@@ -283,8 +283,8 @@ Week 1 starts the week of October 12. The skeletal milestone lands at the end of
 | Item | Decision |
 | --- | --- |
 | App | Swift and SwiftUI, minimum iOS 17 (needed for SwiftData); XCTest for unit and replay tests |
-| Conversion tool | Python 3.14 in the conda-forge environment a2b (tools/convert/environment.yml): GDAL 3.13.3 pinned (reading GeoPackages and floorplans), Shapely 2.2 (geometry), pyproj 3.8 (coordinates), pytest 9. Run on team laptops as conda run -n a2b python -m a2b\_convert validate or build, with QGIS closed. tools/convert/README.md describes every file and function. Built and passing as of Oct 20 |
-| Repository | One repo: `app/` (Xcode project), `tools/convert/` (conversion tool), `map/` (GeoPackages, floors table, georeferenced images, route test suite), `recordings/` (evaluation store, kept out of the app bundle). On Windows, keep the clone on the Windows drive (C:\\…, /mnt/c in WSL), not the \\\\wsl.localhost share, where SQLite file locking fails. build/, build.tmp/ and Python caches are ignored by git |
+| Conversion tool | Python 3.14 in the conda-forge environment a2b (tools/convert/environment.yml): GDAL 3.13.3 (reading GeoPackages and floorplans), Shapely 2.2 with GEOS (geometry), NumPy, PROJ and pyproj 3.8 (coordinates), all pinned to exact versions so package checksums reproduce on every machine; pytest 9. Run on team laptops as conda run -n a2b python -m a2b\_convert validate or build, with QGIS closed. tools/convert/README.md explains the architecture and design decisions. Built Oct 20; hardened Oct 26 after three code reviews (107 tests passing) |
+| Repository | One repo: `app/` (Xcode project), `tools/convert/` (conversion tool), `map/` (GeoPackages, floors table, georeferenced images, route test suite), `recordings/` (evaluation store, kept out of the app bundle). On Windows, keep the clone on the Windows drive (C:\\…, /mnt/c in WSL), not the \\\\wsl.localhost share, where SQLite file locking fails. build/, build.tmp/, build.old/ and Python caches are ignored by git |
 | Continuous integration | GitHub Actions: pytest and a package build on every push to `map/` or `tools/`; the route test suite on every package; XCTest and replay tests on pull requests to main (macOS runners bill at 10× on private repos), and locally before every push |
 | Builds on team phones | One paid Apple Developer Program membership for the team (avoids 7-day free provisioning and is required for WeatherKit); builds shared through TestFlight. Team members are internal testers; anyone outside the team is an external tester, which needs Beta App Review, so allow about a week before any user test |
 | Floorplan use | Bundling the university's floorplans in an app needs permission; see open questions (4.11) |
@@ -305,8 +305,8 @@ The map is the foundation. If the tracing rules are loose, every later module pa
 | Coordinate reference system | WGS 84 / UTM zone 17N (EPSG:32617) for every layer and every georeferenced floorplan | Ann Arbor lies inside UTM zone 17. Units are meters, so lengths come straight from coordinates. Distortion is negligible at campus scale. One system for all buildings means connectors line up without extra math. |
 | Distance unit | Meters | Matches the CRS. Walking time is derived from meters. |
 | Angle unit | Degrees, measured clockwise from grid north (0 to 360) | Matches how the phone reports heading after we correct for the small difference between grid north and true north. |
-| Elevation | A shared integer **level** per floor, plus an approximate floor height in meters per building | Routing needs levels. The barometer needs heights. |
-| Lat/long | Computed by the conversion tool from UTM for each node, only for GPS matching at entrances | The phone's GPS reports lat/long. |
+| Elevation | A shared **level** per floor (whole or half numbers, 4.2.8), plus an approximate floor height in meters per building | Routing needs levels. The barometer needs heights. |
+| Lat/long | Computed by the conversion tool from UTM for each entrance node, only for GPS matching at entrances | The phone's GPS reports lat/long. |
 
 **Georeferencing the PNG floorplans.** Each floorplan PNG is placed on the map with the QGIS Georeferencer using at least four control points taken from building corners visible on satellite imagery or OpenStreetMap building outlines. All floors of one building use the same map coordinates for their control points, so they stack exactly, but each PNG gets its own pixel picks (an upper floor with a setback uses corners it actually shows). The transform is Helmert (shift, rotation and one scale). If Helmert cannot fit the points, the only fallback is Polynomial 1 (full affine); QGIS "Linear" is not used because it cannot rotate. Never higher-order polynomial or thin-plate, which would bend corridors and misalign connectors. The control point files are saved next to the PNGs so anyone can redo the placement. The Georeferencer warps the image, so the app never uses the original PNG: the conversion tool bundles the warped output, exported north-up in EPSG:32617 and clipped to the building, together with its exact map bounds. That is what makes the axis-aligned `image_bounds` in the Floor record (4.4.1) correct.
 
@@ -328,7 +328,7 @@ One GeoPackage file per building floor, named by building code and floor label (
 #### 4.2.3 Snapping and drawing rules
 
 1. Turn on QGIS snapping to vertices and segments with a 0.5 m tolerance, and enable topological editing. Snap only to the layers of the floor being traced (4.2.2), never to another floor's file.
-2. Draw each hallway down its middle. Break a line wherever two hallways meet. Every junction must be a shared vertex.
+2. Draw each hallway down its middle. Every junction must be a shared vertex; the conversion tool splits the lines there. As a safety net it also joins lines that cross with no vertex (and warns), and a line that ends on its own middle (a P or lollipop shape).
 3. A long straight hallway can be one segment. Add vertices only where the hallway bends.
 4. Lobbies and open atria get a few lines through their natural walking paths, not a grid.
 5. Every point (room, stair or elevator landing, connector end, entrance) must sit on a hallway line on the same floor. Use snap-to-segment; the point does not need to be at a vertex. The conversion tool builds every point the same way. It splits the hallway at the point's projection, creating a corridor **attach node** there (a point within 0.5 m of an existing vertex reuses that vertex instead). It then gives the feature its own node at the same coordinates and joins the two with a zero-length edge: a `spur` for a room, a `transition` for a landing, connector end or entrance. The corridor stays continuous through the attach node, and only spur and transition edges reach feature nodes, so routes never pass through a room and every stair, elevator, connector or door use pays its transition cost (4.8.1). Every room gets exactly one point, even if it has several doors: place it outside the main door, the one most people use. Connector lines and entrance links never touch the corridor: they end on the connector or entrance node itself (4.2.7, 4.2.11), so that node always lies between its transition edge and the line.
@@ -368,11 +368,11 @@ One GeoPackage file per building floor, named by building code and floor label (
 | --- | --- | --- | --- | --- | --- |
 | `building` | Text | Yes | Building codes | Building | `DOW` |
 | `floor_label` | Text | Yes | In floors table | Floor this landing is on | `2` |
-| `vlink_id` | Text | Yes | Building code, dash, `STAIR` or `ELEV`, RAMP, dash, a short letter or number | Groups the landings of one shaft across floors | `DOW-STAIR-A` |
+| `vlink_id` | Text | Yes | Its own building's code, dash, `STAIR` or `ELEV`, RAMP, dash, a short letter or number | Groups the landings of one shaft across floors | `DOW-STAIR-A` |
 | `kind` | Text | Yes | `stair`, `elevator`, ramp | Type | `stair` |
 | `access` | Text | Yes | `public`, `private` | Private stairs are excluded from routing | `public` |
 | `name` | Text | No | Free text | Name for directions | `east stairs` |
-| `no_reentry` | Text | No (default no) | yes, no | Stair door that locks from the stair side, so people can enter the stairwell here but not leave it onto this floor. Becomes exit\_only on the transition edge. | `yes` |
+| `no_reentry` | Text | Yes (form default no) | yes, no | Stair door that locks from the stair side, so people can enter the stairwell here but not leave it onto this floor. Becomes exit\_only on the transition edge. | `yes` |
 
 Rule: landings with the same `vlink_id` on consecutive floors are joined. An elevator joins every floor it has a landing on. A stair joins neighbors only.
 
@@ -388,7 +388,9 @@ Rule: landings with the same `vlink_id` on consecutive floors are joined. An ele
 | `access` | Text | Yes | `public`, `private` | Card-access connectors are `public` (MCard assumption) | `public` |
 | `name` | Text | No | Free text | Name for directions | `Dow–GGBL doorway` |
 
-**How a connector becomes an edge.** A building join is traced in three parts:
+**Doorway join (built; used by Dow–GGBL).** Where two buildings meet at a doorway, no corridor runs between them and no connector line is drawn. One connector point sits on each side of the threshold, each on its own building's hallway (a short stub hallway reaches a side-wall doorway). The tool joins the two connector nodes with one `connector` edge and rejects the pair if they end up more than 1.0 m apart. The crossing then has the same shape as a bridge: attach node → transition → connector node → connector edge → connector node → transition → attach node.
+
+**Bridge join (specified, not built yet; the import rejects connector lines until the first bridge is traced).** A building join with a corridor between the buildings is traced in three parts:
 
 1. The corridor between the buildings (bridge or tunnel) is a `hallways` line with `kind = connector`. It is traced in **one** building's GeoPackage, chosen by the floorplan that shows it; that building's code and floor label go on the line. If both plans show it, the team picks one and notes it in the floors table.
 2. A connector point sits at each end of that line: one on the owning building's side, one on the far side. Each point carries the building and floor label of the side it is on, and both share the same `connector_id`.
@@ -402,7 +404,7 @@ The conversion tool reads both files together, so the "within 1.0 m of a hallway
 | --- | --- | --- | --- | --- | --- |
 | `building` | Text | Yes | Building codes | Building | `EECS` |
 | `floor_label` | Text | Yes | In floors table | Floor the door opens onto | `1` |
-| `entrance_id` | Text | Yes | Upper case; unique per building | ID | `EECS-E-NORTH` |
+| `entrance_id` | Text | Yes | Upper case, starting with its own building code; unique across all buildings | ID | `EECS-E-NORTH` |
 | `entrance_class` | Text | Not traced yet (D11) | `main`, `secondary`, `emergency_only`, `service` | `emergency_only` and `service` will be never routable once classes are traced; until then the package writes main and every entrance is routable. Card access is recorded in `entry`, not here. | `main` |
 | `name` | Text | No | Free text | Name for directions | `north doors` |
 | `exit_only` | Text | No (default no) | yes, no | Door can be used to leave the building but not to enter. Becomes exit\_only on the transition edge. Empty means no. | `no` |
@@ -413,13 +415,13 @@ The conversion tool reads both files together, so the "within 1.0 m of a hallway
 | --- | --- | --- | --- | --- | --- |
 | `building` | Text | Yes | Building codes | Building | `GGBL` |
 | `floor_label` | Text | Yes | Posted label | Floor label | `1` |
-| `level` | Integer | Yes | Shared across connected buildings | Physical level. Two floors on the same level have the same number. Whole or half numbers (4.2.8 Levels). | `2` (same as Dow `2`) |
+| `level` | Decimal | Yes | Shared across connected buildings | Physical level. Two floors on the same level have the same number. Whole or half numbers (4.2.8 Levels). | `2` (same as Dow `2`) |
 | `floor_height_m` | Decimal | Yes | 2.5 to 8.0 | Approximate height to the next floor up. Used by barometric floor detection. | `4.2` |
-| `floorplan_file` | Text | Yes | File name of the PNG | Background image for the app | `GGBL_1.png` |
+| `floorplan_file` | Text | Yes | File name of the PNG; one floor per image | Background image for the app | `GGBL_1.png` |
 
 **Levels.** Levels are numbers counting up from 1, where level 1 is the lowest floor, across all mapped buildings, that has an entrance at street level. Half-levels such as 1.5 are allowed for split-level sections and mezzanines. Basements are out of scope for the MVP; if one is added later it takes level 0, then −1. The team fills in levels by checking which floors are joined by connectors. The one known fact is that Dow floor 2 and GGBL floor 1 share a level; all other numbers are to be confirmed on site.
 
-**Split levels.** A part of a floor at a different height, reached by a few steps or a ramp, gets its own row in this table and its own file, with its own label (for example `2M`) and level. The steps or ramp between the parts are traced as a `vertical` link of kind `stair` or `ramp` (4.2.6). Connectors may join floors of different levels; one with steps gets `step_free = no`.
+**Split levels.** A few steps inside one floor are just a hallway segment with `step_free = no` (D13). Only a substantial part of a floor at a different height, such as a mezzanine with its own plan, gets its own row in this table and its own file, with its own label (for example `2M`) and level. The steps or ramp between the parts are traced as a `vertical` link of kind `stair` or `ramp` (4.2.6). Connectors may join floors of different levels; one with steps gets `step_free = no`.
 
 **Outdoors.** The site slopes, so there is no single ground level. Each entrance belongs to the floor it opens onto, and outdoor features (floor label `OUT`) have no level. `OUT` is not a row in this table, is accepted only on `OUTDOOR` features, and never appears in instruction text.
 
@@ -440,28 +442,30 @@ The conversion tool checks tags and placement (VCN-1), connector pairing and lev
 | A floorplan or layer is not in EPSG:32617 | Layer left in a different CRS |
 | A feature's building or floor tag does not match its file name, or OUTDOOR and OUT are not used together | A DOW floor 3 line saved in DOW\_2.gpkg; an outdoor path tagged floor 1 |
 
-Also rejected, as built on Oct 20:
+Also rejected, as built (Oct 20, extended Oct 26):
 
 - A geometry is empty, multipart, curved or has Z or M values, or a floor file's name is not BUILDING\_label.gpkg.
 - The two sides of a connector are on different levels, or a doorway's two connector points end up more than 1.0 m apart.
 - Any kind = connector hallway line, until bridges are built.
 - The same hallway traced twice, or a cluster of line ends wider than 2 cm.
-- A public room, public connector or entrance that cannot reach the rest over public edges.
+- A public room, public connector or entrance that cannot reach the rest over public edges, including one reachable only one way through an exit-only door or a stair landing that locks behind you.
+- An `entrance_id` repeated in any building, or an entrance or stair id that does not start with its own building; a suite member repeating a room number.
+- A floor file with no hallway lines, a file GDAL cannot read, duplicate rows in floors.csv or buildings.csv, a row with a stray unquoted comma, or a floorplan\_file that is not a unique PNG.
 
-One exception: a connector point whose far floor has no floor file yet (GGBL1-EECS2) only warns and is left out of the graph. Other warnings, which never stop the build: a dangling line end within 0.5 m of another line (missed snap), lines crossing without a shared vertex, two vertices under 5 cm apart, a room equally close to two corridors, and a hallway line over 2 m long tagged step\_free = no or with a clear width (probably a whole corridor tagged by mistake).
+One exception: a connector point whose far floor has no floor file yet (GGBL1-EECS2) only warns and is left out of the graph. Other warnings, which never stop the build: a dangling line end within 0.5 m of another line (missed snap), lines crossing with no vertex on either (joined automatically, but flagged), two vertices under 5 cm apart, a room equally close to two corridors, and a hallway line over 2 m long tagged step\_free = no or with a clear width (probably a whole corridor tagged by mistake).
 
 #### 4.2.10 Physical accessibility attributes
 
-`access` says who may use a feature. These fields say what using it physically requires. They are required on every feature from the first trace (step S2), and the import rejects any feature without them, so the skeletal floors carry them like every other floor.
+`access` says who may use a feature. These fields say what using it physically requires. Except where the table says not traced, they are required on every feature from the first trace (step S2), and the import rejects any feature without them, so the skeletal floors carry them like every other floor.
 
 | Layer | Field | Type | Required | Allowed values | Meaning | Example |
 | --- | --- | --- | --- | --- | --- | --- |
 | `hallways` | `step_free` | Text | Yes | `yes`, `no` | `no` if the segment has any step, short stair or ramp steeper than 1:12 (8.33 %, the ADA limit) | `yes` |
 | `hallways` | `min_clear_width_m` | Decimal | No | 0.6 to 20.0 | Narrowest clear width, if narrower than `width_m` (for example a doorway). Leave it empty if not measured: empty means unknown, never wide. | `0.8` |
 | `connectors` | `step_free` | Text | Yes | `yes`, `no` | Whether the connector itself has steps | `yes` |
-| `connectors` | `entry` | Text | Yes | `open`, `card_access` | Whether a card reader controls the connector (routable under the MCard assumption, but recorded) | `card_access` |
+| `connectors` | `entry` | Text | Not traced (D11) | `open`, `card_access` | Not used: connectors join buildings from inside; the package writes `open` | `open` |
 | `entrances` | `step_free` | Text | Yes | `yes`, `no` | Level or ramped entry | `no` |
-| `entrances` | `entry` | Text | Yes | `open`, `card_access` | Same meaning as for connectors | `open` |
+| `entrances` | `entry` | Text | Not traced yet (D11) | `open`, `card_access` | Whether a card reader controls the door; the package writes `open` until traced | `open` |
 | `vertical` | (derived) | — | — | — | Elevators are step-free; stairs are not | — |
 
 The import rejects any feature missing a required field above, using the same rules as 4.2.9. Three tracing rules apply to these fields. A ramp counts as step-free only if it is 1:12 (8.33 %) or gentler, the ADA limit; steeper ramps get `step_free = no`. `min_clear_width_m` goes on the short hallway segment split out at a narrow doorway (4.2.3). Card access is recorded only in `entry`; `entrance_class` describes the kind of door and has no card-access value.
@@ -519,18 +523,19 @@ Goal: a user picks any two points in or around GGBL and Dow, sees two or three r
 | S18 | Skeletal route test suite, including indoor-vs-outdoor pairs | Test asset | S3, S5 | Runs in one command and passes |
 | S19 | Arrival rules chosen by destination type: "I've arrived at room \_\_" for indoor rooms, GPS within 15 m for 5 s for outdoor points, manual "I've arrived" for both | NAV-6 | S15 | Every trip on every simulated track ends exactly once, by the rule for its destination type |
 
-**Status, Oct 20: VCN-1–3 implemented.** The conversion tool (S3) is finished, a week ahead of plan, and builds a package from Dow 2 and GGBL 1 with zero rejections. S1 is done. S2 (the second-person review of each floor) and the remaining real-floor checks are still open. Full detail is in the VCN-1–3 implementation plan.
+**Status, Oct 26: VCN-1–3 implemented.** The conversion tool (S3) was finished Oct 20, a week ahead of plan, and hardened Oct 26 after three code reviews. It builds a package from Dow 2 and GGBL 1 with zero rejections. S1 is done. S2 (the second-person review of each floor) and the remaining real-floor checks are still open. Full detail is in the VCN-1–3 implementation plan.
 
-| Oct 20 build | Result |
+| Oct 26 build | Result |
 | --- | --- |
 | Floors in the package | DOW-2 and GGBL-1, both level 2 |
-| Nodes / edges / room rows | 435 / 440 / 234 (58 of them suite members) |
-| Rejections / warnings | 0 / 2: GGBL1-EECS2 waits for EECS floor 2; a 3 m stair line on GGBL hallway 36 has step\_free = no |
+| Nodes / edges / room rows | 436 / 442 / 234 (58 of them suite members) |
+| Rejections / warnings | 0 / 2: GGBL1-EECS2 waits for EECS floor 2; a 2.2 m stair line on GGBL hallway 47 has step\_free = no |
 | Traced hallway length vs. corridor edge length | Equal to the millimetre: Dow 406.47 m, GGBL 688.97 m |
 | DOW2-GGBL1 doorway gap | 0 m |
 | Repeat build | Same checksum both times |
-| Tests | 79 pytest tests, all passing |
-| Still to check | S2 review; 3 edge lengths against the QGIS Measure tool; one hallway's node and edge count by hand; room nodes plotted in QGIS; a NetworkX path from a Dow 2 room to a GGBL 1 room; D's loader opens the package and verifies its checksum (S6) |
+| Tests | 107 pytest tests, all passing; CI builds twice and compares checksums |
+| Routing smoke test | A Dijkstra path from Dow 2150 to GGBL 1571 crosses the DOW2-GGBL1 doorway (in tools/convert/README.md) |
+| Still to check | S2 review; 3 edge lengths against the QGIS Measure tool; one hallway's node and edge count by hand; room nodes plotted in QGIS; D's loader opens the package and verifies its checksum (S6) |
 
 **Decisions made during implementation** (numbered as in the implementation plan):
 
@@ -539,7 +544,9 @@ Goal: a user picks any two points in or around GGBL and Dow, sees two or three r
 - **D13, short stairs within one floor.** A few steps inside a floor are a hallway segment with step\_free = no, never a vertical link.
 - **Bridges.** Dow–GGBL is a doorway. Until the first bridge is traced and its chain logic tested, any kind = connector hallway line is rejected.
 
-Data fixes made while building: a duplicate Dow room 2206 removed; GGBL connector 3, stored in longitude and latitude, deleted; GGBL entrance ids renamed to the upper-case pattern; GGBL hallway 3 retagged; GGBL hallways 35 and 36 given the right access after room 1416 was found cut off.
+Data fixes made while building: a duplicate Dow room 2206 removed; GGBL connector 3, stored in longitude and latitude, deleted; GGBL entrance ids renamed to the upper-case pattern; GGBL hallway 3 retagged; GGBL hallways 35 and 36 given the right access after room 1416 was found cut off, and the stair to 1416 later re-traced as a shorter segment.
+
+The Oct 26 review fixed one routing error in the real data: Dow hallway 1 ends on its own first segment by the GGBL doorway, and the junction there was missing, so routes to that part of Dow took a 132 m detour. Any package built before Oct 26 has the detour and should be replaced.
 
 **Skeletal acceptance:** every scenario tagged (S) in Exhibit E-J passes in airplane mode.
 
@@ -645,9 +652,9 @@ All positions are UTM meters in EPSG:32617 (`x` = easting, `y` = northing). All 
 | `kind` | One of `corridor`, `lobby`, `connector`, `outdoor`, `spur`, `stair`, `elevator`, `transition`, entrance\_link, ramp | Yes | Type of travel. `spur` joins a room node to its attach point (length 0). `transition` joins a corridor attach node (from\_node) to a stair or elevator landing, connector end or entrance (to\_node) and carries the fixed cost for each direction (4.8.1). entrance\_link is the outdoor line from an entrance to a path: it costs as outdoor walking and counts toward outdoor time. ramp joins split-level sections (4.2.8). | `corridor` |
 | `length_m` | Decimal | Yes | Walking length; 0 for spurs; for stair and elevator edges, the horizontal distance between the two landings, which 4.8.1 adds to the per-floor cost (open atrium stairs can be 10 to 20 m) | `12.40` |
 | `access` | One of `public`, `private`, `service` | Yes | Who may use it. Only `public` is routable. | `public` |
-| `step_free` | Boolean | Yes | Usable without any step. False for every stair edge. Transition edges take step\_free and entry from their point; line edges take step\_free from the line and entry = open. A connector crossing uses both, so either one being no makes the crossing not step-free. | `true` |
+| `step_free` | Boolean | Yes | Usable without any step. False for every stair edge. Transition edges take step\_free from their point; line edges take it from the line. A connector crossing uses both, so either one being no makes the crossing not step-free. | `true` |
 | `min_clear_width_m` | Decimal | No | Narrowest clear width where measured. Empty means not surveyed, which routing treats as unknown, never as wide (it does not default to `width_m`). | `0.8` |
-| `entry` | One of `open`, `card_access` | Yes | Whether a card reader controls passage (routable under the MCard assumption) | `open` |
+| `entry` | One of `open`, `card_access` | Yes | Whether a card reader controls passage (routable under the MCard assumption). `open` on every edge until entry is traced (D11) | `open` |
 | `covered` | Boolean | Yes | False only for open-air outdoor edges | `true` |
 | `width_m` | Decimal | Yes | Corridor width for the Locator (default 2.5) | `3.0` |
 | `name` | Text | No | Hallway or path name | `Dow main hallway` |
@@ -697,7 +704,7 @@ All positions are UTM meters in EPSG:32617 (`x` = easting, `y` = northing). All 
 | Field | Type | Req. | Meaning | Example |
 | --- | --- | --- | --- | --- |
 | `vlink_id` | Text | Yes | Shaft ID | `DOW-ELEV-1` |
-| `kind` | One of `stair`, `elevator` | Yes | Type | `elevator` |
+| `kind` | One of `stair`, `elevator`, `ramp` | Yes | Type | `elevator` |
 | `building_id` | Reference | Yes | Building | `DOW` |
 | `landings` | List of Node references, ordered by level | Yes | One node per served floor | `10020`, `11020`, `12020` |
 | `access` | One of `public`, `private` | Yes | Private shafts are never routed | `public` |
@@ -1059,11 +1066,11 @@ Foreign keys are declared and checked by the conversion tool when it writes the 
 
 The `edges` table also stores the accessibility columns `step_free`, `min_clear_width_m` and `entry` (4.4.1), with an index on `step_free` so step-free searches can skip non-qualifying edges quickly. `entrances` and `connectors` carry `step_free` and `entry` as well.
 
-**Stable IDs.** The conversion tool assigns IDs so that the same inputs always produce the same package and checksum on any team laptop. It sorts nodes by (file name, layer, x and y rounded to 1 mm, node kind, the source feature's traced key such as room number, `vlink_id` or `connector_id`) and numbers them from 1 in that order. It sorts edges by (smaller end node ID, larger end node ID, edge kind, a hash of the shape rounded to 1 mm), which separates two corridors joining the same pair of junctions, for example around a stair core. Any tie left after that is a duplicate feature and fails the import. Nothing depends on QGIS feature IDs or the order files are read. The repository pins the GDAL version for CI and every laptop, and coordinates are rounded to 1 mm before sorting and hashing, so tiny floating-point differences between machines cannot change IDs. A CI test builds the package twice and compares checksums. IDs can still change whenever the map changes, so nothing saved on the phone relies on them across package versions (4.8.14).
+**Stable IDs.** The conversion tool assigns IDs so that the same inputs always produce the same package and checksum on any team laptop. It sorts nodes by (file name, layer, x and y rounded to 1 mm, node kind, the source feature's traced key such as room number, `vlink_id` or `connector_id`) and numbers them from 1 in that order. It sorts edges by (smaller end node ID, larger end node ID, edge kind, a hash of the shape rounded to 1 mm), which separates two corridors joining the same pair of junctions, for example around a stair core. Any tie left after that is a duplicate feature and fails the import. Nothing depends on QGIS feature IDs or the order files are read. The repository pins exact versions of GDAL, GEOS, Shapely, NumPy, PROJ and pyproj for CI and every laptop, and coordinates are rounded to 1 mm before sorting and hashing, so tiny floating-point differences between machines cannot change IDs. A CI test builds the package twice and compares checksums. IDs can still change whenever the map changes, so nothing saved on the phone relies on them across package versions (4.8.14).
 
-**As built (Oct 20).** tools/convert/schema.sql is the contract B and D build against, at schema\_version 1; it did not change during implementation. Beyond the table above, edges also carry ref\_id, transition\_type, step\_free, min\_clear\_width\_m and entry; connectors carry join\_type, step\_free and entry; levels are REAL. Coordinates are 64-bit: read them as Double in Swift, never Float. The package holds only traced floors and the buildings that have them; footprint and destination\_node\_id stay empty until CX-1 and CX-A2.
+**As built (Oct 20, hardened Oct 26).** tools/convert/schema.sql is the contract B and D build against, at schema\_version 1; it did not change during implementation. Beyond the table above, edges also carry ref\_id, transition\_type, step\_free, min\_clear\_width\_m and entry; connectors carry join\_type, step\_free and entry; levels are REAL. Coordinates are 64-bit: read them as Double in Swift, never Float. The package holds only traced floors and the buildings that have them; footprint and destination\_node\_id stay empty until CX-1 and CX-A2.
 
-- **Build safety.** The tool writes into build.tmp/ and replaces build/ only when every check passes, so a failed build leaves the last good package in place. Inserts run in one transaction with deferred foreign keys, then foreign-key and integrity checks and VACUUM. The file uses journal\_mode = DELETE, so no WAL file reaches the app bundle.
+- **Build safety.** The tool writes into build.tmp/ and replaces build/ only when every check passes, so a failed build leaves the last good package in place; if the final swap itself fails, the previous package is restored. Inserts run in one transaction with deferred foreign keys, then foreign-key and integrity checks and VACUUM. The file uses journal\_mode = DELETE, so no WAL file reaches the app bundle.
 - **Checksum.** checksum\_v1 is SHA-256 over every table's rows as typed big-endian bytes, excluding the manifest, so built\_at and source\_commit never change it. The published test file checksum\_v1.sqlite hashes to b81180dc1e90d747b51065ffcf01528d2495be107d567a0e0e6ef14051f8d355; pytest and XCTest both assert it.
 - **Manifest.** package\_version is YYYY.MM.DD-N; source\_commit gets -dirty when map/ or tools/convert/ had uncommitted changes; this build writes coverage = skeletal.
 
@@ -1703,7 +1710,7 @@ The `paused` state is therefore used only when iOS suspends or ends the app anyw
 
 #### 4.9.1 Route test suite (base correctness)
 
-Because there is no integrity verifier, this suite is how we catch tracing mistakes like a hallway that does not quite touch another.
+The conversion tool now catches disconnected tracing itself (R18 rejects any public room, connector or entrance cut off from the rest, and missed snaps are warned). This suite checks that the routes are *right*: the expected connectors and stairs are used, private space is avoided, and times are plausible.
 
 | Item | Plan |
 | --- | --- |
@@ -1714,7 +1721,7 @@ Because there is no integrity verifier, this suite is how we catch tracing mista
 | How expected values are set | A team member who did not trace the floor reads the floorplan and writes the expected must-use list and a rough maximum time |
 | When it runs | After every map package build, and on every code change to the Route Finder |
 | Pass rule | 100% must pass before a package is bundled |
-| Extra check | A coverage report: count of public room nodes that cannot reach the main building entrance. Expected zero. This is a cheap test, not a verifier, and it runs in the same suite. |
+| Extra check | Connectivity is no longer checked here: it moved into the build as rule R18 (4.2.9). |
 
 #### 4.9.2 Replay-based PDR and LOC evaluation, and the accuracy gate (Stretch Goal 2)
 
@@ -1851,12 +1858,13 @@ The recorded set must cover every routable entrance of the mapped buildings at l
 9. **Elevator cost.** Should the elevator wait cost be measured during class change times, when it is much longer?
 10. **Proposed thresholds.** Which GPS thresholds (snap accuracy, deviation distance, switching radius) should be tuned after the first recorded walks?
 
-**Graph build follow-ups (from the Oct 20 VCN-1–3 build)**
+**Graph build follow-ups (from the VCN-1–3 build, updated Oct 26)**
 
 - [ ] Team agrees with D11 to D13 (4.3.1); B and D confirm nothing in the app reads the placeholders space\_type = other, entrance\_class = main and entry = open yet.
-- [ ] GGBL hallway 36, the short stair to room 1416: confirm the steps really run the full 3 m and that the stair is private, which makes room 1416 private.
-- [ ] Review the GGBL rooms the corridor rule made private: 1156, 1156A, 1156B, 1171, 1171A, 1181, 1185, 1201, 1201A, 1201B, 1209, 1210, 1210A, 1416 and 1474.
+- [ ] GGBL hallway 47, the short stair to room 1416 (re-traced from hallway 36): confirm the steps really run the full 2.2 m, or split off the step-free part.
+- [ ] Review the GGBL rooms the corridor rule made private: 1156, 1156A, 1156B, 1171, 1171A, 1181, 1185, 1201, 1201A, 1201B, 1209, 1210, 1210A and 1474.
 - [ ] Floor heights for Dow 2 and GGBL 1; 4.0 m is a placeholder.
 - [ ] Levels hold only if Dow 1 has a street-level entrance and no BBB or EECS floor with one sits lower; otherwise renumber when those floors are added.
 - [ ] Stair and elevator widths are 2.5 m placeholders; ramps stay step\_free = no until surveyed.
-- [ ] First CI run of the map workflow, and a rebuild from committed files so source\_commit is clean.
+- [x] First CI run of the map workflow.
+- [ ] Rebuild from committed files so source\_commit is clean, and replace any package built before Oct 26 (it has the Dow detour).
