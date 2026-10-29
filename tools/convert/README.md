@@ -124,7 +124,7 @@ Worked example: a corridor A–B–C with a side corridor B–D, and a room R tr
 - **Doorways** (`doorways`). One `connector` edge joins the two buildings' connector nodes; R11 rejects the pair if they're more than 1 m apart. A crossing is therefore attach → transition → connector edge → transition → attach, and the router charges 2.5 s per transition.
 - **Verticals** (`verticals`). Stairs join consecutive landings; elevators join every pair of floors. Only the synthetic test fixture uses these so far.
 - **Stable ids** (`assign_ids`). Nodes are sorted by (file, layer, x, y, kind, traced key), edges by (lower id, higher id, kind, SHA-256 of shape). A tie means the same thing was traced twice (R14).
-- **Orientation** (`finish_edge`). Spurs and transitions run attach → feature, so "walking from → to" always means *entering* a room, stairwell or doorway. Every other edge runs from the lower id to the higher, and shapes and bearings follow that direction.
+- **Orientation** (`finish_edge`). Spurs and transitions run attach → feature, so "walking from → to" means *entering* a room, stairwell or connector doorway, but *leaving* the building at an entrance, whose node is the outside end of the door. Every other edge runs from the lower id to the higher, and shapes and bearings follow that direction.
 - **Connectivity** (`connectivity`, R18). Every public room, connector and entrance must be in one network over public edges, *respecting one-way edges*. A floor reachable only through a stair landing that locks behind you is rejected.
 
 ---
@@ -254,8 +254,8 @@ A: Build the bridge-chain join, trace stairs and elevators on a second floor, su
 
 - Only Dow 2 and GGBL 1 are traced. The vertical (stair and elevator) code is exercised only by a synthetic 3-floor fixture.
 - Bridge joins (`kind = connector` lines) are rejected until the first one is traced.
-- `space_type`, `entrance_class` and `entry` are placeholders, and every entrance counts as routable.
-- Stair edges have near-zero `length_m` by design; the router supplies their cost (proposal 4.8.1).
+- `space_type`, `entrance_class` and `entry` are placeholders. Only public entrances are traced, so every entrance is routable and `entrance_class` is unused until the next schema change drops it.
+- Stair and elevator edges carry the horizontal distance between landings as `length_m`; the router adds the per-level cost (proposal 4.8.1).
 - Ramps count as not step-free until surveyed.
 
 ---
