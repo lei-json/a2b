@@ -19,7 +19,13 @@ let package = Package(
         ),
         .testTarget(
             name: "A2BTests",
-            dependencies: ["A2B"]
+            dependencies: ["A2B"],
+            swiftSettings: [
+                .unsafeFlags([
+                    "-load-plugin-library",
+                    "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib"
+                ])
+            ]
         ),
     ]
 )

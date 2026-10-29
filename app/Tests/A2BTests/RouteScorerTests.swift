@@ -41,8 +41,7 @@ struct RouteScorerTests {
             stairFloors: 2
         )
 
-        // Expected: 300 + (60 * 1.0 * (1 + 0)) + (2 * 20) + (2 * 5)
-        // = 300 + 60 + 40 + 10 = 410.0
+        // Expected: 300 + (60 * 1.0 * (1 + 0)) + (2 * 20) + (2 * 5) = 410.0
         let score = RouteScorer.calculateScore(candidate: candidate, weights: weights, weather: nil)
         #expect(score == 410.0)
     }
@@ -62,9 +61,7 @@ struct RouteScorerTests {
             stairFloors: 1
         )
 
-        // Outdoor term: 50 * 1.0 * (1 + 2 * 0.8) = 50 * 2.6 = 130.0
-        // Floor term: 1 * 20 = 20.0
-        // Stair term: 1 * 5 = 5.0
+        // Outdoor: 50 * 1.0 * (1 + 2 * 0.8) = 130.0
         // Total: 200 + 130 + 20 + 5 = 355.0
         let score = RouteScorer.calculateScore(candidate: candidate, weights: weights, weather: weather)
         #expect(abs(score - 355.0) < 0.001)
@@ -75,7 +72,6 @@ struct RouteScorerTests {
         let pref = Preference(preset: .stayIndoors)
         let weights = WeightCalculator.compute(preference: pref)
 
-        // Status is unavailable; discomfort initialized to 0.7 should be forced to 0.0
         let weather = WeatherContext(status: .unavailable, discomfort: 0.7)
         #expect(weather.discomfort == 0.0)
 
@@ -88,7 +84,6 @@ struct RouteScorerTests {
         )
 
         // Outdoor: 20 * 4.0 * (1 + 0) = 80.0
-        // Floor: 1 * 20 = 20.0
         // Total: 100 + 80 + 20 = 200.0
         let score = RouteScorer.calculateScore(candidate: candidate, weights: weights, weather: weather)
         #expect(score == 200.0)
@@ -109,13 +104,9 @@ struct RouteScorerTests {
             isBus: true
         )
 
-        // With transit enabled: bus penalty = 300.0
-        // Score = 200 + (30 * 1.0) + 300 = 530.0
         let scoreWithTransit = RouteScorer.calculateScore(candidate: busCandidate, weights: weightsWithTransit)
         #expect(scoreWithTransit == 530.0)
 
-        // With transit disabled: bus penalty = 0.0
-        // Score = 200 + 30 = 230.0
         let scoreNoTransit = RouteScorer.calculateScore(candidate: busCandidate, weights: weightsNoTransit)
         #expect(scoreNoTransit == 230.0)
     }
@@ -151,7 +142,6 @@ struct RouteScorerTests {
 
     @Test("Candidate with trade-off is NOT inferior")
     func testParetoDominanceTradeoffNotInferior() {
-        // Fast but outdoor vs Slow but indoor
         let fastOutdoor = RouteCandidate(id: "A", timeSeconds: 100.0, outdoorTimeSeconds: 80.0, floorChanges: 1)
         let slowIndoor = RouteCandidate(id: "B", timeSeconds: 140.0, outdoorTimeSeconds: 0.0, floorChanges: 1)
 
