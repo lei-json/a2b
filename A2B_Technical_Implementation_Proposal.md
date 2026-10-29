@@ -284,17 +284,17 @@ Week 1 starts the week of October 12. The skeletal milestone lands at the end of
 
 | Item | Decision |
 | --- | --- |
-| App | Swift and SwiftUI, minimum iOS 17 (needed for SwiftData); XCTest for unit and replay tests |
+| App | Swift 6.2 or later and SwiftUI, minimum iOS 26, per the team's agent rules (SwiftData included); Swift Testing for unit and replay tests |
 | Conversion tool | Python 3.14 in the conda-forge environment a2b (tools/convert/environment.yml): GDAL 3.13.3 (reading GeoPackages and floorplans), Shapely 2.2 with GEOS (geometry), NumPy, PROJ and pyproj 3.8 (coordinates), all pinned to exact versions so package checksums reproduce on every machine; pytest 9. Run on team laptops as conda run -n a2b python -m a2b\_convert validate or build, with QGIS closed. tools/convert/README.md explains the architecture and design decisions. Built Oct 20; hardened Oct 26 after three code reviews (107 tests passing) |
-| Repository | One repo: `app/` (Xcode project), `tools/convert/` (conversion tool), `map/` (GeoPackages, floors table, georeferenced images, route test suite), `recordings/` (evaluation store, kept out of the app bundle). On Windows, keep the clone on the Windows drive (C:\\…, /mnt/c in WSL), not the \\\\wsl.localhost share, where SQLite file locking fails. build/, build.tmp/, build.old/ and Python caches are ignored by git |
-| Continuous integration | GitHub Actions: pytest and a package build on every push to `map/` or `tools/`; the route test suite on every package; XCTest and replay tests on pull requests to main (macOS runners bill at 10× on private repos), and locally before every push |
+| Repository | One repo: `app/` (Xcode project, plus the Swift package `app/RouteFinder/` with the map loader and route search, testable with `swift test` on a Mac without a simulator), `tools/convert/` (conversion tool), `map/` (GeoPackages, floors table, georeferenced images, route test suite), `recordings/` (evaluation store, kept out of the app bundle). On Windows, keep the clone on the Windows drive (C:\\…, /mnt/c in WSL), not the \\\\wsl.localhost share, where SQLite file locking fails. build/, build.tmp/, build.old/ and Python caches are ignored by git |
+| Continuous integration | GitHub Actions: pytest and a package build on every push to `map/` or `tools/`; the route test suite on every package; Swift Testing unit and replay tests, including route search against a freshly built package, the converter's multi-floor fixture and the oracle's expected costs, on pull requests to master, in a separate macOS workflow (route.yml; macOS runners bill at 10× on private repos), and locally before every push |
 | Builds on team phones | One paid Apple Developer Program membership for the team (avoids 7-day free provisioning and is required for WeatherKit); builds shared through TestFlight. Team members are internal testers; anyone outside the team is an external tester, which needs Beta App Review, so allow about a week before any user test |
 | Floorplan use | Bundling the university's floorplans in an app needs permission; see open questions (4.11) |
 | Location and maps | Core Location for GPS ("while using" permission only); MapKit for the map view outdoors and, in Stretch Goal 1, walking directions outside the mapped area |
 | Outdoor paths | OpenStreetMap footways and sidewalks imported with the conversion tool as a starting point, credited as the license requires |
 | Indoor floorplan view | SwiftUI Canvas: draws the floor's georeferenced PNG, then the route line and current-step marker on top, converting map coordinates to image pixels with the floor's georeference; pinch to zoom and pan through standard SwiftUI gestures |
 | Local store | SwiftData for sessions, preferences and caches; the map package is opened read-only with SQLite directly |
-| Team hardware | Xcode needs a Mac and testing needs an iPhone. In week 1, confirm every member has both (or pair people up), and record the oldest team iPhone model, which the performance budgets in 4.9.5 refer to. |
+| Team hardware | Xcode needs a Mac and testing needs an iPhone. In week 1, confirm every member has both (or pair people up), and record the oldest team iPhone model, which the performance budgets in 4.9.5 refer to. Every test phone must run iOS 26 (iPhone 11 or newer). |
 
 ### 4.2 QGIS Tracing Conventions
 
@@ -400,14 +400,13 @@ Rule: landings with the same `vlink_id` on consecutive floors are joined. An ele
 
 The conversion tool reads both files together, so the "within 1.0 m of a hallway on its floor" rule (4.2.9) is checked against each point's own building. Each connector point is built like any other point (4.2.3): an attach node on its own side's corridor, a connector node, and a transition edge between them. The connector line is traced from the owning-side connector point to the far-side connector point; its ends must lie within 0.5 m (owning side) and 1 m (far side) of those points, and the tool merges each end into that **connector node**, never into the corridor. The result, walked in either direction: corridor → attach node → transition (2.5 s) → connector node → connector edge(s) → far connector node → transition (2.5 s) → attach node → corridor. Both connector nodes are on every crossing, so it always costs 5 s, and the far-side connector node is where instructions announce the new building and floor label, whichever way the user is walking.
 
-**Entrances** (exterior doors):
+**Entrances** (exterior doors). Only public entrances are traced; fire exits, service doors and loading docks are left out, so every traced entrance is routable. No door is marked as a building's main entrance (4.8.3).
 
 | Field | Type | Required | Allowed values | Meaning | Example |
 | --- | --- | --- | --- | --- | --- |
 | `building` | Text | Yes | Building codes | Building | `EECS` |
 | `floor_label` | Text | Yes | In floors table | Floor the door opens onto | `1` |
 | `entrance_id` | Text | Yes | Upper case, starting with its own building code; unique across all buildings | ID | `EECS-E-NORTH` |
-| `entrance_class` | Text | Not traced yet (D11) | `main`, `secondary`, `emergency_only`, `service` | `emergency_only` and `service` will be never routable once classes are traced; until then the package writes main and every entrance is routable. Card access is recorded in `entry`, not here. | `main` |
 | `name` | Text | No | Free text | Name for directions | `north doors` |
 | `exit_only` | Text | No (default no) | yes, no | Door can be used to leave the building but not to enter. Becomes exit\_only on the transition edge. Empty means no. | `no` |
 
@@ -470,7 +469,7 @@ One exception: a connector point whose far floor has no floor file yet (GGBL1-EE
 | `entrances` | `entry` | Text | Not traced yet (D11) | `open`, `card_access` | Whether a card reader controls the door; the package writes `open` until traced | `open` |
 | `vertical` | (derived) | — | — | — | Elevators are step-free; stairs are not | — |
 
-The import rejects any feature missing a required field above, using the same rules as 4.2.9. Three tracing rules apply to these fields. A ramp counts as step-free only if it is 1:12 (8.33 %) or gentler, the ADA limit; steeper ramps get `step_free = no`. `min_clear_width_m` goes on the short hallway segment split out at a narrow doorway (4.2.3). Card access is recorded only in `entry`; `entrance_class` describes the kind of door and has no card-access value.
+The import rejects any feature missing a required field above, using the same rules as 4.2.9. Three tracing rules apply to these fields. A ramp counts as step-free only if it is 1:12 (8.33 %) or gentler, the ADA limit; steeper ramps get `step_free = no`. `min_clear_width_m` goes on the short hallway segment split out at a narrow doorway (4.2.3). Card access is recorded only in `entry`.
 
 **Decided during implementation (Oct 20).** Same-floor short stairs, a few steps between two parts of one floor, are traced as a short hallway segment with step\_free = no, never as vertical points (D13). Room space\_type, entrance entrance\_class and entry, and connector entry are not traced yet: the package writes other, main and open, and room access is derived from the corridor (D11). Ramp edges are step\_free = no until the first ramp is surveyed.
 
@@ -480,9 +479,9 @@ Outdoor paths around the mapped buildings are part of the base map, because the 
 
 1. **Import.** The conversion tool imports OpenStreetMap footways, paths, pedestrian areas, steps and crossings inside a bounding box made from the mapped buildings' footprints (item 4) buffered by 150 m (proposed); for Stretch Goal 1 the box is widened to take in every campus bus stop it serves. It reprojects them to EPSG:32617 and writes them to the `hallways` layer of `OUTDOOR.gpkg` with `kind = outdoor`, `building = OUTDOOR` and `floor_label = OUT`. `OUT` means "outside, no level": it is valid only with `OUTDOOR`, and `OUTDOOR` is valid only with `OUT` (4.2.8). OpenStreetMap `highway = steps` imports with `step_free = no`; everything else imports as `yes` and is checked in review. The app credits OpenStreetMap as its license requires.
 2. **Review.** A tracer checks the import against satellite imagery, deletes paths that are not walkable, adds missing ones, and fills `covered` and `step_free` for each segment.
-3. **Entrance links.** Each routable entrance is joined to the outdoor network by an entrance link: a line traced in `OUTDOOR.gpkg` from the entrance point (snapped to it) to the nearest outdoor path (snapped to the path, which the tool splits there). Tags: `kind = entrance_link`, `building = OUTDOOR`, `floor_label = OUT`, `access = public`, and `covered` and `step_free` surveyed for the approach itself (steps down from the sidewalk to a level door make it `no`). The tool merges the link's building end into the entrance node if it is within 0.5 m. In the graph this gives: outdoor path node → entrance\_link edge (outdoor walking cost, traced length) → entrance node → transition edge (entrance cost, 4.8.1) → corridor attach node.
+3. **Entrance links.** Each traced entrance is joined to the outdoor network by an entrance link: a line traced in `OUTDOOR.gpkg` from the entrance point (snapped to it) to the nearest outdoor path (snapped to the path, which the tool splits there). Tags: `kind = entrance_link`, `building = OUTDOOR`, `floor_label = OUT`, `access = public`, and `covered` and `step_free` surveyed for the approach itself (steps down from the sidewalk to a level door make it `no`). The tool merges the link's building end into the entrance node if it is within 0.5 m. In the graph this gives: outdoor path node → entrance\_link edge (outdoor walking cost, traced length) → entrance node → transition edge (entrance cost, 4.8.1) → corridor attach node.
 4. **Footprints.** A `footprints` polygon layer in `OUTDOOR.gpkg` holds one outline per mapped building, tagged with its building code, imported from OpenStreetMap building outlines and checked against the floorplans. Footprints set the import bounding box, tell the app whether a GPS fix is probably inside a building (4.8.15), and suppress outdoor deviation while the user is inside one.
-5. **Checks.** The import rules in 4.2.9 apply, plus three more: every outdoor segment must touch the outdoor network; every entrance link must end on exactly one routable entrance and on an outdoor path; and no line may touch an emergency-only or service entrance.
+5. **Checks.** The import rules in 4.2.9 apply, plus three more: every outdoor segment must touch the outdoor network; every entrance link must end on exactly one traced entrance and on an outdoor path; and every traced entrance must have an entrance link.
 
 The skeletal product covers the paths around GGBL and Dow (CX-1); the MVP adds the paths around BBB and EECS (VCN-A1).
 
@@ -509,7 +508,7 @@ Goal: a user picks any two points in or around GGBL and Dow, sees two or three r
 | S2 | Georeferenced GGBL and Dow floorplans; Dow 2 and GGBL 1 traced (other GGBL and Dow floors later) with rooms, stairs, elevators, connectors, entrances and accessibility fields | Data for VCN-1–3 | S1 | Second-person review signed off per floor |
 | S3 | Conversion tool: tag and placement checks, alignment, connector joining, graph build, map package | VCN-1–3 | S1 | Each rejection rule is triggered by a broken test file; the real files pass; edge lengths match QGIS within 0.1 m |
 | S4 | Directory: canonical room IDs, aliases, floor-label-to-level lookup | VCN-4 | S3 | Every generated alias resolves to its room |
-| S5 | OpenStreetMap import and cleanup around GGBL and Dow; entrances joined to the outdoor network | CX-1 | S3 | Every routable entrance reaches the outdoor network; none of the excluded entrances do |
+| S5 | OpenStreetMap import and cleanup around GGBL and Dow; entrances joined to the outdoor network | CX-1 | S3 | Every traced entrance reaches the outdoor network |
 | S6 | Package loader and in-memory graph on the phone | VCN-1–3 on device | S3 | Loads in under 1 s on the oldest team iPhone (proposed) |
 | S7 | A\* route search with constraints and a cost interface for alternatives | IOPE-2 | S6 | Matches a reference search on every sampled pair |
 | S8 | Route metrics, indoor and outdoor legs, route and path IDs | IOPE-3 | S7 | Metrics match an independent recomputation |
@@ -541,7 +540,7 @@ Goal: a user picks any two points in or around GGBL and Dow, sees two or three r
 
 **Decisions made during implementation** (numbered as in the implementation plan):
 
-- **D11, fields not traced yet.** Room space\_type, entrance entrance\_class and entry, and connector entry are no longer traced. The package writes other, main and open. Room access is derived: private if any edge at the room's attach node, or the line the room projects onto, is private or service; otherwise public. An empty exit\_only means no, and every entrance is routable.
+- **D11, fields not traced yet.** Room space\_type, entrance entrance\_class and entry, and connector entry are no longer traced. The package writes other, main and open. Only public entrances are traced, so entrance\_class has no job left; its column stays in schema version 1 as an unused constant and goes at the next schema change. Room access is derived: private if any edge at the room's attach node, or the line the room projects onto, is private or service; otherwise public. An empty exit\_only means no, and every entrance is routable.
 - **D12, connectors to untraced floors.** A connector whose far floor has no floor file (GGBL1-EECS2) gives a W-deferred warning, is left out of the graph, and needs no buildings.csv row until that floor is traced.
 - **D13, short stairs within one floor.** A few steps inside a floor are a hallway segment with step\_free = no, never a vertical link.
 - **Bridges.** Dow–GGBL is a doorway. Until the first bridge is traced and its chain logic tested, any kind = connector hallway line is rejected.
@@ -718,7 +717,7 @@ All positions are UTM meters in EPSG:32617 (`x` = easting, `y` = northing). All 
 | --- | --- | --- | --- | --- |
 | `entrance_id` | Text | Yes | ID | `EECS-E-NORTH` |
 | `node_id` | Reference to Node | Yes | Dot just inside the door | `13500` |
-| `entrance_class` | One of `main`, `secondary`, `emergency_only`, `service` | Yes | Only the first three are routable. Schema version 1 writes main for every entrance until classes are traced (D11) | `main` |
+| `entrance_class` | One of `main`, `secondary`, `emergency_only`, `service` | Yes | Not used. Only public entrances are traced, so every entrance is routable; schema version 1 writes main for every entrance and drops the column at the next schema change (D11) | `main` |
 | `lat`, `lon` | Decimal | Yes | For GPS matching | `42.29268`, `-83.71440` |
 | `name` | Text | No | Name for directions | `north doors` |
 
@@ -777,7 +776,7 @@ A TripRequest describes only the first leg and is never edited. Everything that 
 | Field | Type | Req. | Meaning | Example |
 | --- | --- | --- | --- | --- |
 | `route_id` | Text (random unique ID) | Yes | Identifies this one route record. Every call that returns a route creates a new record with a new ID. | `R-91aa…` |
-| `path_id` | Text | Yes | Fingerprint of map version and node list (with rounded coordinates for temporary nodes); the cost profile and constraints are not part of it, so the same path found under two profiles has one path\_id. Two records with the same path share a `path_id`. Used for duplicate checks and determinism tests. | `P-5c9e…` |
+| `path_id` | Text | Yes | SHA-256 of the package's manifest checksum and the ordered edges walked, each with its part number and direction (with coordinates rounded to 0.1 m for temporary nodes), computed by the Route Finder, so two parallel hallways between the same junctions give different path\_ids; the cost profile and constraints are not part of it, so the same path found under two profiles has one path\_id. Two records with the same path share a `path_id`. Used for duplicate checks and determinism tests. | `5c9e…` (64 hex characters) |
 | `trip_id` | Reference to TripRequest | Yes | Trip it belongs to | `T-7f3a…` |
 | `role` | One of `baseline`, `alternative`, `reroute`, `walk_leg` | Yes | Why it was made | `baseline` |
 | `origin` | Endpoint | Yes | Where this route starts (for a reroute, the position or picked room it was asked from) | node `10452` |
@@ -816,7 +815,7 @@ A route record never changes once made, so a `route_id` always means one fixed r
 | `outdoor_distance_m` | Decimal | Yes | Distance on uncovered outdoor edges | `0` |
 | `floor_changes` | Integer | Yes | Number of stair or elevator legs | `1` |
 | `stair_floors` | Integer | Yes | Floors climbed or descended by stairs | `1` |
-| `elevator_rides` | Integer | Yes | Elevator legs | `0` |
+| `elevator_rides` | Integer | Yes | Elevator legs; consecutive edges of the same elevator count as one ride, since an elevator joins every pair of floors it serves | `0` |
 | `connectors_used` | List of Text | Yes | Connector IDs in order | `DOW2-GGBL1` |
 | `buildings` | List of Text | Yes | Buildings visited, in order | `DOW`, `GGBL` |
 
@@ -1074,7 +1073,7 @@ The `edges` table also stores the accessibility columns `step_free`, `min_clear_
 **As built (Oct 20, hardened Oct 26).** tools/convert/schema.sql is the contract B and D build against, at schema\_version 1; it did not change during implementation. Beyond the table above, edges also carry ref\_id, transition\_type, step\_free, min\_clear\_width\_m and entry; connectors carry join\_type, step\_free and entry; levels are REAL. Coordinates are 64-bit: read them as Double in Swift, never Float. The package holds only traced floors and the buildings that have them; footprint and destination\_node\_id stay empty until CX-1 and CX-A2.
 
 - **Build safety.** The tool writes into build.tmp/ and replaces build/ only when every check passes, so a failed build leaves the last good package in place; if the final swap itself fails, the previous package is restored. Inserts run in one transaction with deferred foreign keys, then foreign-key and integrity checks and VACUUM. The file uses journal\_mode = DELETE, so no WAL file reaches the app bundle.
-- **Checksum.** checksum\_v1 is SHA-256 over every table's rows as typed big-endian bytes, excluding the manifest, so built\_at and source\_commit never change it. The published test file checksum\_v1.sqlite hashes to b81180dc1e90d747b51065ffcf01528d2495be107d567a0e0e6ef14051f8d355; pytest and XCTest both assert it.
+- **Checksum.** checksum\_v1 is SHA-256 over every table's rows as typed big-endian bytes, excluding the manifest, so built\_at and source\_commit never change it. The published test file checksum\_v1.sqlite hashes to b81180dc1e90d747b51065ffcf01528d2495be107d567a0e0e6ef14051f8d355; pytest and the Swift Testing suite both assert it.
 - **Manifest.** package\_version is YYYY.MM.DD-N; source\_commit gets -dirty when map/ or tools/convert/ had uncommitted changes; this build writes coverage = skeletal.
 
 #### 4.5.2 Local app store
@@ -1164,7 +1163,7 @@ The base has no server, so these are in-app interfaces between modules. Each mod
 
 Shared guarantees:
 
-1. **Routes are immutable; sessions are not.** A Route never changes after it is returned. Each returned record has its own route\_id; its path\_id is the same for the same map version, cost profile, constraints and path. The navigation session changes which route is active.
+1. **Routes are immutable; sessions are not.** A Route never changes after it is returned. Each returned record has its own route\_id; its path\_id is the same for the same map version and path, whatever cost profile or constraints found it (4.4.2), so RANK-2 can drop an alternative that repeats the baseline. The navigation session changes which route is active.
 2. **Base owns validity.** Only the Route Finder makes routes, including reroutes. Stretch layers and the session get routes by asking for them.
 3. **Side inputs never overwrite.** Weather, preferences, positions and bus data can be read by the layers that need them, but never change a TripRequest or a Route. Only the session may request a reroute, and the destination never changes mid-session.
 4. **Fail soft.** Every stretch operation can fail. A failure returns the baseline (or the current active route), never an error screen.
@@ -1186,9 +1185,9 @@ Shared guarantees:
 | Operation | Inputs | Outputs | Error cases | Guarantees |
 | --- | --- | --- | --- | --- |
 | `resolve` | Endpoint text or selection | One of: `resolved` (node), `candidates` (list of up to 8 rooms), `not_found` | Text too short (fewer than 2 characters) returns `not_found` | Never guesses silently between two different rooms |
-| `baselineRoute` | TripRequest (including constraints) | Route (role `baseline`) | `same_place`; `no_route`; `no_route_under_constraints` (a route exists only if a constraint such as step-free is dropped); `unresolved_endpoint` | Deterministic. Uses the `standard` cost profile. Constraints are hard: never relaxed silently. No preference or weather input. |
-| `reroute` | Session ID; new origin (a graph node from the Locator's leading hypothesis, or a room the user picked); current constraints; reason | Route (role `reroute`, with `supersedes` set) | Same as `baselineRoute`; also `destination_reached` if the origin is on the destination's floor and within 5 m along the graph of its node (proposed) | The destination is taken from the session, never from the caller. Same rules and cost profile as the baseline. Returns within 50 ms on the MVP map (proposed). |
-| `alternativeRoutes` | TripRequest; baseline route ID; list of up to 6 cost profile requests (3 penalty rounds, all-indoor, mostly-outdoor, exclude-stairs; 4.8.10) (penalty edges, factor; or "exclude kind", such as outdoor) | List of Routes (role `alternative`), each valid under base access rules and the trip's constraints | Unknown baseline ID; too many requests; time budget exceeded (returns what it has so far) | Ranking (role C) decides which profiles to request; the Route Finder (role B) owns this operation, runs the searches and checks every returned route itself. A result with the same path\_id (same node list) as the baseline or another result is dropped. Callers cannot pass edges to add, only weights to raise or edge kinds to skip. |
+| `baselineRoute` | TripRequest (including constraints) | Route (role `baseline`) | `same_place` (including an origin already inside the destination building); `no_route`; `no_route_under_constraints` (a route exists only if step-free, the width limit or both are dropped; lists every single constraint whose removal alone finds a route, or both together if neither works alone); `blocked_by_exclusions` (only the user's own exclusions block every route; an exclusion is never dropped); `private_access_only` (a private room with no public edge at its door); `unresolved_endpoint` (including a building with no entrance or connector) | Deterministic. Uses the `standard` cost profile. Constraints are hard: never relaxed silently. No preference or weather input. |
+| `reroute` | Session ID; new origin (a graph node from the Locator's leading hypothesis, or a room the user picked); current constraints; reason | Route (role `reroute`, with `supersedes` set) | Same as `baselineRoute`; also `destination_reached` if a search from the origin reaches a destination node within 5 m of walked length without crossing a stair or elevator, so on the same floor (proposed) | The destination is taken from the session, never from the caller. Same rules as the baseline; uses the profile of the option the user picked when it is a targeted one (all-indoor, mostly-outdoor, exclude-stairs, including a baseline labelled as one), otherwise `standard`, and falls back to `standard` when the targeted profile finds nothing from the new origin. Returns within 50 ms on the MVP map (proposed). |
+| `alternativeRoutes` | TripRequest; the baseline's path; which targeted searches to run (all-indoor, mostly-outdoor, exclude-stairs) and how many penalty rounds (0 to 3); 4.8.10. Symbolic: the Route Finder builds the cost profiles itself, since penalty rounds depend on results inside the same call | List of Routes (role `alternative`), each valid under base access rules and the trip's constraints; a profile that finds nothing reports "no alternative" | None (an invalid request cannot be built; a search that finds nothing simply returns no path for it) | Ranking (role C) decides which profiles to request; the Route Finder (role B) owns this operation, runs the searches and checks every returned route itself. A result with the same path\_id (same edges walked the same way) as the baseline or another result is dropped, and its profile is recorded against the route it repeats, so the baseline can be labelled all-indoor. Searches run in a fixed order and number (4.8.10), never cut short by a clock, so results are the same on every device. Callers can only choose from the named searches: they cannot add edges, lower costs or switch off a constraint. |
 | `walkingLeg` | From node; to node; constraints | Route (role `walk_leg`) | `no_route` | For Stretch Goal 1 legs to and from bus stops |
 | `route` | Route ID | The stored Route | Unknown ID | Routes kept in memory for the session; the active route is also saved in full with the session row (4.8.14) |
 
@@ -1430,6 +1429,7 @@ Every edge has a cost in seconds. A\* finds the path with the lowest total cost.
 | `transition` at an entrance (inside ↔ outdoor) | 10 s in either direction (one edge per exit or entry) | Doors cost time |
 | `transition` into a stairwell | 5 s when moving from the corridor onto the landing; 0 s leaving the stairwell | Entering the stairwell, paid once per stair use |
 | `transition` into an elevator | 40 s when moving from the corridor onto the landing; 0 s leaving | Average wait, paid once per ride |
+| `transition` onto a ramp | 0 s | A ramp has no door or wait; its walking time is on the ramp edge |
 | `stair` | 15 s per level up, 11 s per level down (a half-level costs half), plus horizontal length ÷ 1.3 m/s | Typical climbing times; to be checked on our own walks |
 | `elevator` | 5 s per level travelled, plus horizontal length ÷ 1.3 m/s | Ride time |
 | `ramp` | length ÷ 1.3 m/s | Short ramp between split-level parts of a floor; not counted as a floor change |
@@ -1437,9 +1437,9 @@ Every edge has a cost in seconds. A\* finds the path with the lowest total cost.
 
 Fixed per-use costs sit **only** on `transition` edges, which the conversion tool creates once per connector crossing, entrance and stair or elevator landing. Traced geometry never carries a fixed cost. This matters because traced lines are split wherever a point attaches. If a fixed cost sat on traced edges, it would be charged once per piece rather than once per use.
 
-**Direction.** Edges are stored two-way, but stair, elevator and transition costs depend on direction. Up or down comes from the levels of the edge's two nodes. For transition edges, the conversion tool always stores the corridor attach node as `from_node` and the feature node (landing, connector end or entrance) as `to_node`, so travelling from → to is entering and to → from is leaving. Fixed costs are the same both ways for connectors and entrances, and charged only on entering for stairwells and elevators (table above). A transition edge with exit\_only = true can be walked only from → to: into a stairwell with no re-entry on this floor, or out through an exit-only door.
+**Direction.** Edges are stored two-way, but stair, elevator and transition costs depend on direction. Up or down comes from the levels of the edge's two nodes. For transition edges, the conversion tool always stores the corridor attach node as `from_node` and the feature node (landing, connector end or entrance) as `to_node`, so travelling from → to is entering the stairwell, elevator or connector and to → from is leaving it. At an entrance the entrance node is the outside end of the door, so from → to is leaving the building. Fixed costs are the same both ways for connectors and entrances, and charged only on entering for stairwells and elevators (table above). A transition edge with exit\_only = true can be walked only from → to: into a stairwell with no re-entry on this floor, or out through an exit-only door.
 
-**Stairs vs. elevator.** Going up n floors costs 5 + 15n s by stairs and 40 + 5n s by elevator. Stairs win for 1 to 3 floors and the elevator for 4 or more, with no exact ties. Going down costs 5 + 11n by stairs, so stairs win for up to 5 floors down.
+**Stairs vs. elevator.** Going up n floors costs 5 + 15n s by stairs and 40 + 5n s by elevator. Stairs win for 1 to 3 floors and the elevator for 4 or more. The only exact tie is at 3.5 levels (57.5 s each), settled by the search's tie-break. Going down costs 5 + 11n by stairs, so stairs win for up to 5 floors down.
 
 The same table gives the time metrics in RouteMetrics, so the number the user sees matches what the search optimized.
 
@@ -1449,18 +1449,18 @@ The same table gives the time metrics in RouteMetrics, so the number the user se
 
 #### 4.8.2 A\* search and the level-aware heuristic
 
-1. Start from the origin node with cost 0.
+1. Start from the origin node with cost 0 (a building origin starts from all of its entrances and connector ends, each at cost 0).
 2. Keep a list of nodes to explore, ordered by "cost so far plus estimated cost to go".
 3. Repeatedly take the most promising node, look at its public neighbors, and record any cheaper way to reach them.
-4. Stop when the destination comes off the list. Walk back through the recorded "came from" links to get the path.
+4. Stop when the destination comes off the list. A building destination (4.8.3) has several goal nodes, its entrances and connector ends; the search stops at the first of them to come off the list. Walk back through the recorded "came from" links to get the path.
 5. If the list empties first, return `no_route`.
 
 **Estimated cost to go (the heuristic).** It must never overestimate, or A\* may miss the shortest path. It is the sum of two parts:
 
-- Flat distance in meters between the node and the destination, divided by the fastest walking speed in the table (1.4 m/s).
+- Flat distance in meters between the node and the destination (the nearest goal node, for a building destination), divided by the fastest walking speed in the table (1.4 m/s).
 - No level term. Levels can be fractional and connectors may change level, so a per-level estimate could exceed the real cost. The straight-line term alone never does, because every edge, stairs, elevators and ramps included, costs at least its horizontal length ÷ 1.4 m/s (4.8.1).
 
-Because the estimate is a lower bound, A\* returns the cheapest path. Costs are kept as whole deciseconds (0.1 s), so a sum never depends on the order it was added up. The list of nodes to explore is ordered by (estimated total, cost so far, node ID), all whole numbers, so the same map and request always give the same path; a determinism test in 4.9 checks this.
+Because the estimate is a lower bound, A\* returns the cheapest path. Costs are kept as whole milliseconds, computed with integer arithmetic from lengths in whole millimetres, so a sum never depends on the order it was added up. Milliseconds rather than coarser units keep rounding on short corridor pieces from biasing routes toward corridors with fewer rooms. The list of nodes to explore is ordered by (estimated total, cost so far, slot), all whole numbers, where a node's slot is its position in node-ID order with temporary nodes (negative IDs, 4.8.15) after every map node, so the same map and request always give the same path; a determinism test in 4.9 checks this.
 
 **Room endpoints.** Each room has exactly one node, which hangs off the corridor on a zero-length spur edge (4.2.3), so the corridor itself is continuous. The search may use a spur only as the first edge (leaving the origin room) or the last edge (reaching the destination room), so it never passes through a room.
 
@@ -1478,7 +1478,7 @@ Because the estimate is a lower bound, A\* returns the cheapest path. Costs are 
 - `indoor_room`: a room in a building with indoor maps, typed as building + room number or picked on the floorplan. An indoor origin starts at that room's node. An indoor destination ends only when the user taps "I've arrived at room \_\_" (4.8.14).
 - `outdoor_point`: everything else. That is the current GPS location, a dropped pin, or any North Campus building named by name, nickname or (with a connection) street address (4.2.11). An outdoor endpoint is a point on the outdoor network, and an outdoor destination ends by GPS arrival, as in a conventional navigation app (4.8.14).
 
-A mapped building named without a room becomes an `outdoor_point` at its main public entrance (`entrance_class = main`, else the nearest public entrance). A room in a building without indoor maps ("Duderstadt 2160") resolves to that building as an `outdoor_point`, and the app says indoor directions aren't available there. A place outside North Campus returns "not covered"; trips from anywhere are Stretch Goal 1.
+A mapped building named without a room becomes an `outdoor_point` whose goals are every entrance of that building and its side of every indoor connector; the search ends at whichever it reaches first (4.8.2), so the user arrives at the door nearest their route, or simply crosses in from a connected building instead of walking outside. If the origin is already inside that building the answer is `same_place`; a building with no entrance or connector in the package does not resolve ("no way into this building is mapped yet"). A room in a building without indoor maps ("Duderstadt 2160") resolves to that building as an `outdoor_point`, and the app says indoor directions aren't available there. A place outside North Campus returns "not covered"; trips from anywhere are Stretch Goal 1.
 
 **Places vs. preferences.** The destination box resolves only places, and the preference box goes only to the language model. If the model's output names a room or a route, that part is dropped (validation, 4.7.2) and the app says what it ignored, for example "I can't change the destination from here."
 
@@ -1560,7 +1560,7 @@ The Locator keeps about 300 guesses (proposed), often called particles. Each gue
 
 | Situation | What happens |
 | --- | --- |
-| **Entrance candidates** | When GPS accuracy degrades past 30 m within a few seconds, every routable entrance within the last good fix's accuracy circle plus 25 m (proposed) becomes a candidate. Candidates are scored by distance from the recent GPS track, by whether the walking direction just before signal loss points into the building at that door, and by whether the door's floor matches the barometer. Each candidate above 10% seeds its own hypothesis. |
+| **Entrance candidates** | When GPS accuracy degrades past 30 m within a few seconds, every entrance within the last good fix's accuracy circle plus 25 m (proposed) becomes a candidate. Candidates are scored by distance from the recent GPS track, by whether the walking direction just before signal loss points into the building at that door, and by whether the door's floor matches the barometer. Each candidate above 10% seeds its own hypothesis. |
 | **Ambiguous entrance** | If two or more candidates remain above 25% after 10 steps inside (proposed), the UI asks "Which door did you use?" with a small map of the candidates. The answer is a `user_confirmed` anchor. Ignoring the question leaves all hypotheses running. |
 | **Level-change evidence** | As in 4.8.8 step 5: reweights hypotheses by reachable landings and floor-count spread; never removes a hypothesis on stair-vs-elevator classification alone. |
 | **Turn-pattern evidence** | The last few turns (angle and distance between them) are compared with the hallway shapes under each hypothesis. Hypotheses on corridors that would not allow that pattern lose weight. Patterns that every hypothesis allows change nothing; this is how parallel corridors stay ambiguous until they genuinely diverge. |
@@ -1574,9 +1574,9 @@ The Locator keeps about 300 guesses (proposed), often called particles. Each gue
 Ranking needs routes that are genuinely different, not the baseline with one extra corner. Alternatives are generated only when a preference is set (a preset button, or a typed preference in the MVP) or, in the MVP, the weather triggers them (4.7.1); with neither, or after an explicit `fastest` with no modifiers, the baseline is shown alone. Step-free on its own does not trigger alternatives; it only constrains every search, the baseline included. The method is penalty-based re-search, done inside the Route Finder:
 
 1. Start with the baseline.
-2. Search again with every edge used by the baseline costing 1.5 times as much (proposed). The new best path tends to avoid the baseline where a reasonable detour exists.
-3. Repeat, adding a penalty to edges used by every route found so far, up to 3 alternatives or until the time budget runs out.
-4. Always run two targeted searches when generating alternatives: all-indoor (outdoor edges excluded) and mostly-outdoor (indoor corridors outside the origin and destination buildings cost 4 times as much, proposed). Also run "exclude stairs" when the preference asks for fewer floor changes.
+2. Run the targeted searches first: all-indoor (outdoor edges excluded; skipped when either endpoint is a GPS fix or dropped pin, though not for a building endpoint, whose goals are indoors), mostly-outdoor (indoor corridors outside the origin and destination buildings cost 4 times as much, and each connector crossing costs 120 s more, proposed, so walking outside between two connected buildings can compete), and "exclude stairs" when the preference asks for fewer floor changes.
+3. Then up to 3 penalty rounds: search again with every edge used by the baseline costing 1.5 times as much (proposed), and in each later round multiply by 1.5 again for every kept penalty-round route that used the edge. Targeted results and dropped repeats add no penalty, so the rounds stop at the first repeat. The new best path tends to avoid earlier routes where a reasonable detour exists.
+4. At most 6 searches, always in this order, so the same request gives the same alternatives on every phone and in CI; there is no wall-clock cut-off (the ranking timeout in 4.6.5 remains a fault fallback). A result that repeats an earlier route is dropped, and its profile is recorded against the route it repeats.
 5. Re-compute each route's metrics with the normal (unpenalized) costs.
 6. Drop a candidate if it takes more than 1.5 times the baseline time plus 5 minutes, or if it shares more than 80% of its length with a route already kept (proposed). A targeted search result (all-indoor, mostly-outdoor, exclude-stairs) is exempt from the overlap rule when it differs from every kept route by at least 30 s of outdoor time or one floor change, since a small difference is exactly what those searches look for.
 7. Return the survivors, each a normal, valid, frozen Route.
@@ -1694,7 +1694,7 @@ The `paused` state is therefore used only when iOS suspends or ends the app anyw
 2. **Progress.** On each fix, project the position onto the current outdoor leg and move the instruction pointer to the nearest step ahead of it, never backwards by more than one step.
 3. **Deviation.** As in 4.8.14.
 4. **Entering a building.** Switch to indoor guidance when the position is within 20 m of the route's entrance and any of these holds: GPS accuracy has worsened past 25 m; the user has stopped for 5 s; the fix has been inside that building's footprint for 5 s; or progress along the leg has passed the end of the entrance link (all proposed). iPhones often keep good accuracy near glass, so the footprint and progress checks matter most.
-5. **Different door.** If GPS degrades or the fix enters a footprint within 20 m of an entrance that is not on the route, the app asks "Did you go in a different door?" with that entrance pre-selected; yes reroutes from it (`different_entrance`).
+5. **Different door.** If GPS degrades or the fix enters a footprint within 20 m of an entrance that is not on the route, the app asks "Did you go in a different door?" with that entrance pre-selected; yes reroutes from the inside of that door (`different_entrance`), so its 10 s door cost is not charged again.
 6. **Leaving a building.** Switch back to outdoor guidance when either the indoor steps reach the exit instruction and GPS reports accuracy of 20 m or better within 30 m of the route's exit, or GPS reports accuracy of 20 m or better outside the current building's footprint for 10 s (proposed), which covers users who stop tapping. The step pointer then jumps to the outdoor leg.
 7. **Hysteresis.** After any switch, ignore automatic switching for 15 s (proposed). Manual "I'm inside" and "I'm outside" always take effect immediately.
 8. **Indoor steps.** On indoor legs, the user advances one instruction at a time; the floorplan shown is always the floor of the current instruction, and the route is drawn with the current step highlighted.
@@ -1787,7 +1787,7 @@ Each test turns on a fault through a debug menu or a fake provider, then checks 
 | LLM timeout (fake delays 10 s) | Typed preference ignored after 4 s; previous preference kept |
 | LLM returns malformed text | Ignored; logged |
 | LLM returns a field naming a room or route | Field dropped; preference applied without it |
-| Alternative generation exceeds time budget | Ranking uses whatever alternatives finished, or baseline only |
+| Alternative generation exceeds the ranking timeout | Baseline only |
 | Ranking throws an internal error | Baseline only |
 | Bus feed down | Walk-only (baseline) shown |
 | Bus feed stale by 10 min | Bus options flagged and below walk-only, or removed |
@@ -1814,13 +1814,13 @@ Each test turns on a fault through a debug menu or a fake provider, then checks 
 | --- | --- |
 | Map package load | Under 1 s |
 | Baseline route, MVP map | Under 50 ms |
-| Up to 4 alternatives | Under 500 ms total |
+| Up to 6 alternative searches | Under 500 ms total |
 | Locator update per step | Under 10 ms |
 | Transit comparison, Stretch Goal 1 (excluding network) | Under 1 s |
 
 #### 4.9.6 Unit tests per sub-feature
 
-Each sub-feature gets its own tests using small hand-made graphs or short recordings, so failures point to one place. Examples: VCN-1 has one test per rejection rule; IOPE-2 checks a 10-node toy graph with a private shortcut; IOPE-4 checks each turn-angle band; PDR-2 checks a synthetic sine-wave "walk" with a known step count; LOC-2 checks that guesses die when pushed off a single straight corridor; RANK-4 checks the "clearly inferior" rule on hand-made metrics.
+Each sub-feature gets its own tests using small hand-made graphs or short recordings, so failures point to one place. Examples: VCN-1 has one test per rejection rule; IOPE-2 checks a multi-floor package built with the converter's fixture generator (two buildings, five levels joined by a stair and an elevator, a private shortcut, an exit-only stairwell door) and an in-memory outdoor graph (an entrance on each building, a short outdoor path), against an all-pairs cost oracle written independently in Python; IOPE-4 checks each turn-angle band; PDR-2 checks a synthetic sine-wave "walk" with a known step count; LOC-2 checks that guesses die when pushed off a single straight corridor; RANK-4 checks the "clearly inferior" rule on hand-made metrics.
 
 #### 4.9.7 GPS track tests (NAV-3, NAV-4, NAV-5)
 
@@ -1832,7 +1832,7 @@ Outdoor guidance is tested against GPS tracks, not hand-picked positions, so the
 | Generated tracks | Built from any route's outdoor legs at walking speed, with added noise matching the recorded walks' accuracy | Deviation (tracks pushed off the route), pass-by of other doors, arrival |
 | Recorded and generated bus tracks | Logged on real Magic Bus rides, and generated along bus routes at bus speed | Boarding, next-stop alert and missed stop (Stretch Goal 1) |
 
-The recorded set must cover every routable entrance of the mapped buildings at least once by the MVP freeze.
+The recorded set must cover every entrance of the mapped buildings at least once by the MVP freeze.
 
 ### 4.10 Risks and Mitigations
 
