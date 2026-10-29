@@ -8,7 +8,7 @@ Finding a classroom on North Campus is harder than it should be. Dow, GGBL, BBB 
 
 ## 2. The Technical Plan
 
-A2B has three parts. A hand-made campus map (buildings and the sidewalks around them) feeds a Route Finder that always produces one valid baseline route. A context-aware ranking layer, the project's novel functionality, asks the Route Finder for genuinely different alternatives and ranks them for the user's preferences and the weather. A navigation session then guides the user along the chosen route, using GPS outdoors and a static floorplan indoors. Bus trips from anywhere and live indoor positioning are stretch goals. Any optional piece that fails falls back to the baseline route.
+A2B has three parts. A hand-made campus map (buildings and the sidewalks around them) feeds a Route Finder that always produces one valid baseline route. A context-aware ranking layer, the project's novel functionality, asks the Route Finder for genuinely different alternatives when the user sets a preference or (MVP) the weather is bad, and ranks them for the user's preferences and the weather. A navigation session then guides the user along the chosen route, using GPS outdoors and a static floorplan indoors. Bus trips from anywhere and live indoor positioning are stretch goals. Any optional piece that fails falls back to the baseline route.
 
 &#91;embedded content: A2B architecture · offline map prep, base app, optional layers\]
 
@@ -37,10 +37,12 @@ The Route Finder answers "how do I get from here to there?" in four steps:
 
 ### Context-Aware Route Selection (RANK, WX, NLP), the novel functionality
 
-A single "shortest" route is rarely the whole answer on campus. The ranking layer asks the Route Finder for a few genuinely different routes: one that stays indoors as much as possible through connected buildings, one that mostly uses sidewalks, and others with different trade-offs. It scores them for the user's preference and the weather, drops any that are clearly worse, and explains the rest in numbers: "+1 min, all indoors".
+A single "shortest" route is rarely the whole answer on campus. Once the user sets a preference, or the weather is bad, the ranking layer asks the Route Finder for a few genuinely different routes: one that stays indoors as much as possible through connected buildings, one that mostly uses sidewalks, and others with different trade-offs. It scores them for the user's preference and the weather, drops any that are clearly worse, and explains the rest in numbers: "+1 min, all indoors".
 
-- **Skeletal product:** preset buttons (Fastest, Balanced, Stay Indoors), alternative routes, scoring and explanations.
-- **MVP:** current weather from a weather service, and typed requests ("I don't want to freeze today") interpreted by a cloud language model into the same fixed preference form.
+- **Skeletal product:** preset buttons (Fastest, Balanced, Stay Indoors), alternative routes, scoring and explanations. A preset button is what sets a preference and so triggers alternatives; Fastest shows the baseline alone.
+- **MVP:** current weather from a weather service, and typed requests ("I don't want to freeze today") interpreted by a cloud language model into the same fixed preference form. Typed requests become the main way to set a preference; the preset buttons stay as the fallback when the language model is unreachable. Bad weather is a third trigger: with no preference set, a fresh reading at or above the discomfort threshold generates alternatives scored with Balanced weights (4.7.1).
+
+With no preference set and no weather trigger, the user sees the baseline route only. An explicit Fastest tap always means baseline only, whatever the weather. Step-free routing is a filter, not a trigger: on its own it replaces the baseline with the best step-free route, and any alternatives obey it too.
 
 Ranking never edits or invents a route. It only orders routes the Route Finder made, and on any failure the user sees the baseline.
 
@@ -514,7 +516,7 @@ Goal: a user picks any two points in or around GGBL and Dow, sees two or three r
 | S9 | Origin and destination resolution, including map points | IOPE-1 | S4, S6 | No ambiguous input is resolved silently |
 | S10 | Instruction synthesis, including building entry and exit | IOPE-4 | S8 | Every building change is announced with its floor label |
 | S11 | Preset model | RANK-1 | Nothing | Every preset maps to the published weights |
-| S12 | Alternative generation, including all-indoor and mostly-outdoor searches | RANK-2 | S7 | Indoor-vs-outdoor test pairs get one of each |
+| S12 | Alternative generation, including all-indoor and mostly-outdoor searches | RANK-2 | S7 | With a preference set, indoor-vs-outdoor test pairs get one of each; with none, the baseline alone (the weather trigger is tested in M5) |
 | S13 | Scoring, ranking and fallback | RANK-3, 4, 6 | S11, S12 | Faults always return the baseline within budget |
 | S14 | Tradeoff explanations | RANK-5 | S13 | Every number matches the metrics |
 | S15 | Navigation session lifecycle with manual guidance (tap-to-advance, "I've arrived") | NAV-1 | S8 | Every transition in 4.8.14 is exercised in tests |
@@ -560,7 +562,7 @@ Goal: routes between any points in or around BBB, Dow, GGBL and EECS, ranked wit
 | M2 | Manifest, checksum and schema check | VCN-5 | S3 | A corrupted or newer package is refused without a crash |
 | M3 | Step-free routing as a hard constraint | IOPE-A1 | S7 | No step-free route contains a stair |
 | M4 | Trip exclusions ("elevator out") | IOPE-A2 | S16 | Excluded elements are never used again in that trip |
-| M5 | Weather client, discomfort score, freshness and fallback | WX-1–3 | S13 | Fake-provider tests cover cold, rain, snow, heat, stale and failed |
+| M5 | Weather client, discomfort score, freshness, fallback and weather trigger | WX-1–3 | S13 | Fake-provider tests cover cold, rain, snow, heat, stale and failed; with no preference, only a fresh reading at or above the threshold generates alternatives, and never after a Fastest tap |
 | M6 | Language-model preference interpreter with validation, clarification and lifetime | NLP-1–4 | S11 | Labeled store meets the proposed thresholds |
 | M7 | Provider adapter, timeouts and evaluation runs | NLP-5 | M6 | Every provider failure keeps the previous preference |
 | M8 | Outdoor GPS: origin snapping, outdoor tracking, deviation and outdoor arrival | NAV-3 | S5, S15 | Simulated and recorded tracks pass 4.9.7 |
@@ -936,7 +938,8 @@ This event is evidence only. It never names a specific stairwell or elevator, an
 | RankedOption `score` | Decimal | Yes | Lower is better | `204.5` |
 | RankedOption `explanation` | Text | Yes | Built from metrics only | "+1 min, all indoors" |
 | RankedOption `labels` | List of Text | No | Short tags for the UI | `All indoors` |
-| `preference_used` | Preference | Yes | What was applied | `stay_indoors` |
+| `preference_used` | Preference | Yes | What was applied; `balanced` when the weather triggered the options | `stay_indoors` |
+| `trigger` | One of `preference`, `weather`, `none` | Yes | Why alternatives were or were not generated; `none` means baseline only | `weather` |
 | `weather_used` | WeatherContext | Yes | What was applied | `fresh`, discomfort `0.8` |
 
 #### 4.4.5 Bus trip entities (Stretch Goal 1)
@@ -1080,7 +1083,7 @@ A second, small SQLite file in the app's private data folder holds everything th
 
 | Table | Primary key | Columns | Notes |
 | --- | --- | --- | --- |
-| `settings` | `key` | `key` (Text), `value` (Text), `updated_at` (Timestamp) | Keys include `positioning_enabled`, `step_free_default`, `ranking_enabled`, `transit_enabled`, `default_preset`, `step_length_m` (from calibration), `units` |
+| `settings` | `key` | `key` (Text), `value` (Text), `updated_at` (Timestamp) | Keys include `positioning_enabled`, `step_free_default`, `ranking_enabled`, `transit_enabled`, `step_length_m` (from calibration), `units` |
 | `sessions` | `session_id` | All NavigationSession fields; route history stored as an ordered list of route IDs plus each route's origin node and constraints | Written on every state change and every 10 s while tracking (proposed). The one row not in `ended` state is the trip to restore on reopen. |
 | `session_events` | (`session_id`, `t`) | All SessionEvent fields | Kept for the last 20 sessions |
 | `recent_trips` | `trip_id` | `trip_id`, `origin_kind`, `origin_ref`, `destination_kind`, `destination_ref`, `requested_at`, `ended_at`, `end_reason`, `package_version`, `final_route_id`, `reroute_count`, `time_s`, `distance_m` | Keeps the last 20 finished sessions. Routes are not stored; they are recomputed from endpoints and constraints. Only sessions ending in `arrived` seed LOC-4 "last destination". |
@@ -1219,7 +1222,7 @@ The Locator never calls the Route Finder directly. It offers an origin to the UI
 
 | Operation | Inputs | Outputs | Error cases | Guarantees |
 | --- | --- | --- | --- | --- |
-| `rank` (Ranking) | TripRequest; baseline Route; Preference (may be empty); WeatherContext (may be `unavailable`) | RankedResult | Any internal error, timeout over 1.5 s (proposed), or no alternatives: returns `baseline_only` with the baseline as the only option | Calls only `alternativeRoutes` on the Route Finder. Returns route IDs only. The baseline is always in the result, even if not first. |
+| `rank` (Ranking) | TripRequest; baseline Route; Preference (may be empty); WeatherContext (may be `unavailable`) | RankedResult | Any internal error, timeout over 1.5 s (proposed), no alternatives, or no trigger (no preference and no weather trigger, or `fastest` with no modifiers, so `alternativeRoutes` is never called): returns `baseline_only` with the baseline as the only option | Calls only `alternativeRoutes` on the Route Finder. Returns route IDs only. The baseline is always in the result, even if not first. |
 | `currentWeather` (Weather → Ranking) | none | WeatherContext | Reading 30–90 minutes old: `stale`, used with a "weather may be out of date" note. Network failure or older reading: `unavailable`, discomfort 0 (4.7.1). | Never waits more than 3 s (proposed) |
 | `interpret` (Preference Interpreter → Ranking via UI) | Typed text; current Preference | One of: `apply` (new Preference), `clarify` (one question with up to 3 answer buttons), `ignore` (reason) | Timeout, offline, invalid response: `ignore` with reason | Output can only contain Preference fields. Never contains rooms, routes or nodes. |
 
@@ -1312,6 +1315,8 @@ Candidates: Apple WeatherKit (native to iOS, needs an Apple developer membership
 
 Unit tests pin the score for fixed inputs, such as a 0 °C snowy day and a mild dry one.
 
+**Weather trigger (MVP).** When the user has set no preference and has not tapped Fastest, a `fresh` reading with discomfort at or above 0.5 (proposed) makes Ranking generate alternatives and score them with `balanced` weights. 0.5 is reached by a dry feels-like 0 °C, any rain or snow, cold drizzle, cold wind or a feels-like 31 °C; a cool dry day or mild drizzle stays below it. At the threshold the formula scores each outdoor minute as three, so an all-indoor route twice as long as the outdoor time it avoids ties, and wins in worse weather. Stale and unavailable readings never trigger, so a weather failure cannot change routing. The reading is taken once per trip request, so the trigger cannot flip during a trip. `stay_indoors` weights would be too aggressive for options the user did not ask for. The threshold is tuned against the same hand-labelled days as the score.
+
 **Attribution.** WeatherKit requires the Apple Weather mark and a link to its data sources wherever weather-based results appear; the route screen shows it next to the OpenStreetMap credit.
 
 #### 4.7.2 Cloud LLM preference extraction (NLP-1 to NLP-5)
@@ -1358,7 +1363,7 @@ The language model has one job: fill in a fixed preference form from what the us
 
 | Situation | Behavior |
 | --- | --- |
-| No network | Typed box shows "Preferences need a connection. Use the buttons instead." Preset buttons still work. |
+| No network | Typed box shows "Preferences need a connection. Use the buttons instead." Preset buttons still work and still trigger alternatives. Whether the buttons are hidden while online is a UI decision. |
 | No reply within 4 seconds (proposed) | Request cancelled; previous Preference kept; small notice shown |
 | Invalid reply | Same as timeout; logged in debug builds |
 | Provider error or rate limit | Same as timeout |
@@ -1566,12 +1571,12 @@ The Locator keeps about 300 guesses (proposed), often called particles. Each gue
 
 #### 4.8.10 Alternative route generation (RANK-2)
 
-Ranking needs routes that are genuinely different, not the baseline with one extra corner. The method is penalty-based re-search, done inside the Route Finder:
+Ranking needs routes that are genuinely different, not the baseline with one extra corner. Alternatives are generated only when a preference is set (a preset button, or a typed preference in the MVP) or, in the MVP, the weather triggers them (4.7.1); with neither, or after an explicit `fastest` with no modifiers, the baseline is shown alone. Step-free on its own does not trigger alternatives; it only constrains every search, the baseline included. The method is penalty-based re-search, done inside the Route Finder:
 
 1. Start with the baseline.
 2. Search again with every edge used by the baseline costing 1.5 times as much (proposed). The new best path tends to avoid the baseline where a reasonable detour exists.
 3. Repeat, adding a penalty to edges used by every route found so far, up to 3 alternatives or until the time budget runs out.
-4. Always run two targeted searches: all-indoor (outdoor edges excluded) and mostly-outdoor (indoor corridors outside the origin and destination buildings cost 4 times as much, proposed). Also run "exclude stairs" when the preference asks for fewer floor changes.
+4. Always run two targeted searches when generating alternatives: all-indoor (outdoor edges excluded) and mostly-outdoor (indoor corridors outside the origin and destination buildings cost 4 times as much, proposed). Also run "exclude stairs" when the preference asks for fewer floor changes.
 5. Re-compute each route's metrics with the normal (unpenalized) costs.
 6. Drop a candidate if it takes more than 1.5 times the baseline time plus 5 minutes, or if it shares more than 80% of its length with a route already kept (proposed). A targeted search result (all-indoor, mostly-outdoor, exclude-stairs) is exempt from the overlap rule when it differs from every kept route by at least 30 s of outdoor time or one floor change, since a small difference is exactly what those searches look for.
 7. Return the survivors, each a normal, valid, frozen Route.
@@ -1584,8 +1589,8 @@ Score = walking time + (outdoor time × outdoor weight × (1 + 2 × weather disc
 
 | Preset | Outdoor weight | Floor weight | Stair weight | Other rules |
 | --- | --- | --- | --- | --- |
-| `fastest` | 0 | 0 | 0 | Pure time |
-| `balanced` | 1.0 | 20 s | 5 s | Default when ranking is on |
+| `fastest` | 0 | 0 | 0 | Pure time. With no modifiers the baseline is shown alone, and the weather trigger is blocked for the trip |
+| `balanced` | 1.0 | 20 s | 5 s | Used when the weather triggered the options |
 | `stay_indoors` | 4.0 | 20 s | 5 s | Implies outdoor tolerance none unless the user set one. Tolerance `none` removes any alternative with outdoor time unless all have some; the baseline stays listed with its outdoor time shown |
 | `avoid_bus` (Stretch Goal 1) | as `balanced` | as `balanced` | as `balanced` | Bus candidates are scored with an extra 300 s |
 
@@ -1593,7 +1598,7 @@ Modifiers adjust the table: `outdoor_tolerance = low` doubles the outdoor weight
 
 **Removing clearly inferior routes (RANK-4).** A route is dropped if another route is no slower, has no more outdoor time and no more floor changes, and is strictly better on at least one. The rest are sorted by score. At most 3 are shown. The baseline is exempt from this rule and from the outdoor-tolerance and max\_extra\_minutes filters: it is always one of the options returned (and stays selectable through selectOption), labelled with its trade-off. Filters apply to alternatives only.
 
-**Explanations (RANK-5).** Built from fixed templates filled only with metric differences against the fastest route: time difference rounded to the nearest whole minute, with differences under 30 s shown as "about the same time" and "+1 min" meaning 30 to 89 s (ranking itself uses exact times), outdoor portion ("all indoors", "2 min outside"), and floor changes ("1 fewer floor change"). No free text, and no LLM, is used here.
+**Explanations (RANK-5).** Built from fixed templates filled only with metric differences against the fastest route: time difference rounded to the nearest whole minute, with differences under 30 s shown as "about the same time" and "+1 min" meaning 30 to 89 s (ranking itself uses exact times), outdoor portion ("all indoors", "2 min outside"), and floor changes ("1 fewer floor change"). When the weather triggered the options, a fixed reason prefix is added from the strongest discomfort term ("Cold today:", "Rain now:", "Hot today:", "Windy:"). No free text, and no LLM, is used here.
 
 #### 4.8.12 Stretch Goal 1: walk vs. bus trip-time ranges and comparison (MM-1 to MM-5)
 
@@ -1834,10 +1839,10 @@ The recorded set must cover every routable entrance of the mapped buildings at l
 | Risk | Likelihood | Impact | Mitigation |
 | --- | --- | --- | --- |
 | Tracing takes longer than planned (four buildings plus outdoor paths) | High | MVP slips | Everyone traces in weeks 2–3 and 7–8; OpenStreetMap import for sidewalks; skeletal floors first |
-| Ranking options look the same because indoor and outdoor routes rarely differ | Medium | Novelty hard to demo | Route test suite includes indoor-vs-outdoor pairs from week 3; RANK-2 always runs both targeted searches |
+| Ranking options look the same because indoor and outdoor routes rarely differ | Medium | Novelty hard to demo | Route test suite includes indoor-vs-outdoor pairs from week 3; whenever a preference or the weather triggers alternatives, RANK-2 runs both targeted searches |
 | GPS noise near tall buildings causes false reroutes or leg switches | Medium | Annoying guidance | Accuracy threshold, 10 s persistence, hysteresis, manual overrides; recorded tracks near every entrance |
 | OpenStreetMap paths on campus are incomplete or wrong | Medium | Missing or odd outdoor routes | Second-person review against satellite imagery; tracers add missing paths |
-| LLM provider cost, outage or terms | Medium | Typed preferences unavailable | Preset buttons always work; strict timeout; provider behind adapter |
+| LLM provider cost, outage or terms | Medium | Typed preferences unavailable | Preset buttons always work offline and still trigger alternatives; strict timeout; provider behind adapter |
 | Weather provider unavailable | Low | Ranking ignores weather | Discomfort 0 fallback; cached reading |
 | Floorplans misaligned between buildings | Medium | Connectors break | Shared control points per building; connector points within 1 m; route test suite covers every connector |
 | Step-free attributes traced incorrectly | Medium | Unusable route for someone who relies on it | Second-person review; step-free run of the route test suite; in-trip "passage blocked" |
