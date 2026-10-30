@@ -58,10 +58,12 @@ The code is split the same way, in one Swift package at `app/RouteFinder/`:
 | Target | What it holds | Depends on |
 | --- | --- | --- |
 | `MapStore` | The loader: opens the package with the system SQLite (`import SQLite3`), refuses a package with `schema_version` above 1 (proposal 4.6.1), recomputes `checksum_v1` and refuses a mismatch, and returns the shared graph (S6). The checksum is a Swift port of `tools/convert/a2b_convert/checksum.py`: the same typed big-endian encoding, table order and primary-key row order, tested against the published `b81180dc…` vector | Apple system frameworks only (CryptoKit for the checksum) |
-| `RouteFinder` | The index, costs, search, profiles and `path_id`; arrays in, paths out, no SQLite, no UI | Apple system frameworks only (CryptoKit for SHA-256) |
+| `RouteFinder` | The index, costs, search, profiles and `path_id`; arrays in, paths out, no SQLite, no UI | `MapStore`, for the shared graph's record types (`MapGraph`, `Node`, `Edge`, `Floor`, `Landing`) and its hex encoder; otherwise Apple system frameworks only (CryptoKit for SHA-256) |
 | `RouteFinderTests` | All tests; opens real packages through `MapStore` | `MapStore`, `RouteFinder` |
 
-`Package.swift` uses tools version 6.2 and platforms iOS 26 and macOS 26 (`swift test` runs on macOS). With Apple system frameworks only, the search's binary heap is hand-written rather than taken from swift-collections.
+`Package.swift` uses tools version 6.2 and platforms iOS 26 and macOS 26 (`swift test` runs on macOS). With no third-party dependencies, the search's binary heap is hand-written rather than taken from swift-collections.
+
+`RouteFinder` depends on `MapStore` so that both read the shared graph through one set of record types. Duplicating them in `RouteFinder` would need a conversion layer between two identical shapes. The dependency stops at the types: `RouteFinder` never calls the loader or touches SQLite, and tests and the outdoor fixture build a `MapGraph` directly from arrays.
 
 The loader stays single (S6 uses `MapStore`). Development and tests run on macOS: `swift test` needs no simulator, and the app only ever ships on iOS. Keeping `RouteFinder` free of SQLite and UI frameworks is still worth it as separation, even without a Linux build.
 
@@ -386,7 +388,7 @@ Nothing blocks starting today. Prerequisites: a Mac with Xcode 26 (Swift 6.2 or 
 
 ## Decisions recorded
 
-- **Where the code lives:** the Swift package `app/RouteFinder/` with targets `MapStore` and `RouteFinder` (arrays in, paths out, no SQLite, no UI). `swift test` runs everything on a Mac without a simulator.
+- **Where the code lives:** the Swift package `app/RouteFinder/` with targets `MapStore` and `RouteFinder` (arrays in, paths out, no SQLite, no UI). `RouteFinder` depends on `MapStore` for the shared graph's record types only (decided during implementation). `swift test` runs everything on a Mac without a simulator.
 - **`alternativeRoutes` is symbolic:** RANK-2 names the searches, the Route Finder builds the profiles and returns labelled paths.
 - **Platform:** iOS 26, Swift 6.2 or later and Swift Testing, per the team's agent rules. Development is on macOS; Linux support was dropped because every route-search developer has a Mac, and it only saved CI cost.
 - **`path_id`:** SHA-256 of the manifest checksum and the half-edge list, computed in `RouteFinder`, never including the profile or constraints, so RANK-2 can drop an alternative that repeats the baseline without dropping a parallel hallway.
