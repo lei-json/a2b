@@ -7,3 +7,6 @@ build.tmp/
 build.old/
 __pycache__/
 .pytest_cache/
+app/RouteFinder/.build/
+app/RouteFinder/.swiftpm/
+.DS_Store
