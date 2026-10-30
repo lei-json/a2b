@@ -107,13 +107,13 @@ Swift seeds its hashing differently in every process, so iterating a `Set` or `D
 
 A GPS fix, a dropped pin or a GPS reroute starts from a point on an edge, not a node (proposal 4.8.15). The index stays immutable; each request adds a small **overlay** beside it:
 
-1. The session converts the fix's latitude and longitude to map x and y (proposal 4.8.15) and passes the point. The Route Finder snaps it onto the nearest **outdoor** edge (outdoor and entrance-link kinds) that passes the trip's constraints and is not excluded, nearest by perpendicular distance to the edge's `shape` in millimetres, ties to the lowest `edge_id`, so a fix never lands on steps a step-free user cannot use or a path they reported blocked. If the snapped point is within 1 cm of an existing node, use that node and add nothing. If there is no such outdoor edge at all (today's package has none), the answer is `unresolved_endpoint`.
-2. Otherwise add one temporary node and split its edge into parts, each a temporary half-edge pair. Parts are numbered 1, 2, … from the `from_node` end. Each part keeps the edge's attributes and `edge_id`, plus its part number. The temporary node takes its edge's connected part. Temporary nodes get negative IDs (−1, −2, … in creation order, proposal 4.8.15), which appear in a `Path`'s node list, and slots after N in the same order. The heap's tie-break uses slots, which for map nodes is the same as node-ID order.
+1. The session converts the fix's latitude and longitude to map x and y (proposal 4.8.15) and passes the point. The Route Finder snaps it onto the nearest **outdoor** edge (outdoor and entrance-link kinds) that passes the trip's constraints and is not excluded, nearest by perpendicular distance to the edge's `shape` in millimetres, ties to the lowest `edge_id`, so a fix never lands on steps a step-free user cannot use or a path they reported blocked. The snap happens once per request, and every failure-diagnosis run reuses it. If no outdoor edge passes, it snaps again ignoring constraints and exclusions, so the diagnosis can name the cause (`no_route_under_constraints` or `blocked_by_exclusions`) instead of hiding it. If the snapped point is within 1 cm of an existing node, use that node and add nothing. If there is no outdoor edge at all (today's package has none), the answer is `unresolved_endpoint`.
+2. Otherwise add one temporary node and split its edge into parts, each a temporary half-edge pair. Parts are numbered 1, 2, … from the `from_node` end. Each part keeps the edge's attributes and `edge_id`, plus its part number. While its parts exist, the whole edge's half-edges are hidden for that request, so a path crosses a split edge only through its parts and the same walk always has one `path_id`. The temporary node takes its edge's connected part. Temporary nodes get negative IDs (−1, −2, … in creation order, proposal 4.8.15), which appear in a `Path`'s node list, and slots after N in the same order. The heap's tie-break uses slots, which for map nodes is the same as node-ID order.
 3. If the start and the goal snap onto the same edge, it splits into three parts, and the middle part (part 2) is the direct link between the two temporary nodes, walkable both ways, so the route does not walk to a node and back. It is an ordinary part, so its `path_id` line is `edge_id 2 f|b`. If the two temporary points are within 1 cm of each other, the answer is `same_place`. This 1 cm rule is for temporary points only; two map nodes at the same spot, such as the two rooms on attach node 226, still get their zero-cost route.
 4. Each part's length is measured along the edge's `shape` between its two ends, in millimetres by the pinned rule, and the last part takes the stored length minus the others. Rule 3 of the rounding rules then applies to each part: no part is shorter than its straight line, rounded up. So the heuristic stays consistent on parts too. The parts can add up to a few millimetres, and cost a few ms, more than the whole edge, which is harmless.
 5. Exclusions and penalties on an `edge_id` apply to both of its parts.
 
-The search reads the overlay first and the index second, so nothing else changes.
+The search reads the overlay first and the index second, skipping the hidden edges, so nothing else changes.
 
 ## Edge costs
 
@@ -224,8 +224,10 @@ These are filters, not costs, so no profile can trade them away (proposal 4.8.1,
 | One-way doors | Backwards half of `exit_only` left out of the index | Package `exit_only` |
 | Step-free | Skip `step_free = false` | Constraints, IOPE-A1 |
 | Minimum width | Skip edges measured narrower than `min_width_m`; unmeasured edges pass and are flagged later (proposal 4.8.1) | Constraints |
-| Trip exclusions | Skip excluded edges (both parts, for a split edge), and any edge touching a landing of an excluded vertical link. **One exception:** a transition edge touching any start node stays walkable, so a user standing on an excluded landing can step off it into the corridor. The stair or elevator edges at that landing stay excluded | Constraints, IOPE-A2 |
+| Trip exclusions | Skip excluded edges (both parts, for a split edge), and any edge touching a landing of an excluded vertical link. **One exception:** a transition edge whose `to_node` (the landing) is a start node stays walkable, even when its edge ID or vertical link is excluded, so a user standing on an excluded landing can step off it into the corridor. A start at the corridor end gains nothing, so the search never walks into an excluded landing. The stair or elevator edges at that landing stay excluded | Constraints, IOPE-A2 |
 | Excluded kinds | Skip kinds the profile removes | Cost profile |
+
+The edges' `entry` column (`open` or `card_access`) is deliberately not checked: card-access doors are routable under the MCard assumption (proposal 4.4.1), and the package writes `open` until entry is traced (D11).
 
 Exclusions arrive as edge IDs and vertical-link IDs only. The session (IOPE-A2) expands what the user reported first: a connector into its three edges, and a "passage blocked" hallway into its pieces.
 
@@ -236,7 +238,7 @@ The connected parts labelled at index build answer most failures without any sea
 1. **Different parts.** If no start shares a part with any goal, no route exists even ignoring constraints and exclusions. The answer is `private_access_only` if IOPE-1 marked an endpoint as a private room ("This room is only reachable through staff-only space"; GGBL-1171, 1181, 1185, 1201, 1209 and 1210 today, 6 nodes or 10 room IDs with suite members), otherwise `no_route`. This also covers a start on a private corridor node or private room node handed over by the Locator.
 2. **Same part, no constraints and no exclusions active.** Then a one-way door is the cause, and the answer is `no_route`. The part check ignores direction, so it cannot see this case. The converter's R18 rule only requires that every public point can be *reached*, not left: a start at an exit-only entrance, with no outdoor network beyond it, is in the same part as everything but can go nowhere.
 3. **Same part, constraints active.** Re-run with step-free and width both dropped, keeping exclusions. If that succeeds, re-run with each dropped on its own. The answer is `no_route_under_constraints`, listing every single constraint whose removal alone finds a route, or both together if neither works alone. The UI offers each listed option, so there is no arbitrary choice (at most 3 extra runs). If the run with both dropped fails and there are no exclusions, a one-way door is the cause: `no_route`.
-4. **Exclusions active, and nothing above found a route.** Run once more with exclusions off (and step-free and width dropped). If that finds a route, the user's own exclusions are the cause: `blocked_by_exclusions` ("The passages you reported blocked leave no way through"). If it also fails, a one-way door is the cause: `no_route`. That route is used only for the diagnosis, never offered. No route through an exclusion is ever offered; exclusions are physical facts, and proposal 4.9.4 forbids offering them back silently.
+4. **Exclusions active, and nothing above found a route.** Run once more with exclusions off (and step-free and width dropped). If that finds a route, the user's own exclusions are the cause: `blocked_by_exclusions` ("The passages you reported blocked leave no way through"). If it also fails, a one-way door is the cause: `no_route`. This includes the case where only dropping exclusions and constraints together finds a route: relaxing a constraint alone would not help, so there is nothing to offer, and the reported blockages are the cause the user needs to hear. That route is used only for the diagnosis, never offered. No route through an exclusion is ever offered; exclusions are physical facts, and proposal 4.9.4 forbids offering them back silently.
 
 Failed searches are the expensive case, because a failing search explores everything it can reach. The part check makes the common failures free; only constraint and exclusion failures pay for extra runs (at most 4), and they count against the 50 ms reroute target on a large map.
 
@@ -246,7 +248,7 @@ These extra runs apply to the baseline and reroutes only. A cost profile that fi
 
 RANK-2 never runs its own search; it asks the Route Finder for alternatives through `alternativeRoutes` (proposal 4.6). IOPE-2 step 6 is building that seam: an alternative is just the same search with a different profile.
 
-The request is **symbolic**. RANK-2 passes an `AlternativeRequest` (which targeted searches, how many penalty rounds), together with the endpoints, the constraints and the baseline `Path`. The Route Finder builds every profile itself, because a penalty round's penalties depend on results produced inside the same call. A requested search whose label appears on no returned path and not among the baseline's extra labels found nothing; `Alternatives` needs no separate field for that. It returns the new `Path`s, each with its label, plus the extra labels the baseline earned (for example `all-indoor`, when that search found the baseline). The baseline's own record never changes; RANK-2 attaches those labels to its option. IOPE-3 turns the new paths into Routes, so the Route Finder needs no route store.
+The request is **symbolic**. RANK-2 passes an `AlternativeRequest` (which targeted searches, how many penalty rounds), together with the endpoints, the constraints and the baseline `Path`. The Route Finder builds every profile itself, because a penalty round's penalties depend on results produced inside the same call. A requested search whose label appears on no returned path and not among the baseline's extra labels found nothing; `Alternatives` needs no separate field for that. It returns the new `Path`s, each with its label, plus the extra labels the baseline earned (for example `all-indoor`, when that search found the baseline). The baseline's own record never changes; RANK-2 attaches those labels to its option. The 4.6.2 `alternativeRoutes` operation then passes each new path through IOPE-3 and hands RANK-2 Routes (role `alternative`), so the search layer itself needs no route store.
 
 The searches run one after another in a fixed order, and only a fixed number of them, so a phone and CI always produce the same alternatives:
 
@@ -284,7 +286,7 @@ T <x dm> <y dm>          # only if the path starts at a temporary node
 T <x dm> <y dm>          # only if the path ends at a temporary node
 ```
 
-Temporary coordinates are whole decimetres, `floor(v × 10 + 0.5)`, the same pinned rule as millimetres. The manifest checksum identifies the map's content, unlike `package_version`, which changes with every build even when the map does not.
+Temporary coordinates are the snapped point's, not the raw fix's, in whole decimetres, `floor(v × 10 + 0.5)`, the same pinned rule as millimetres. A restored session rebuilds the node from these rounded coordinates (proposal 4.8.15). The rounding moves the point by at most 7 cm, so near a junction the rebuilt node can snap onto a different edge, and a reroute after a restore can differ from the original route. The manifest checksum identifies the map's content, unlike `package_version`, which changes with every build even when the map does not.
 
 It fingerprints the **half-edge list**, not the node list. The converter keeps two different hallways joining the same pair of junctions as separate edges, so two genuinely different paths can share a node list, and fingerprinting nodes would make RANK-2 drop a real alternative.
 
@@ -300,10 +302,10 @@ IOPE-3 must also merge consecutive edges of the same vertical link into one ride
 | `no_route` | Start and goal are in different parts otherwise, or the search fails with no constraints or exclusions active (a one-way door) | UI says the two places are not connected on the map |
 | `no_route_under_constraints` | Dropping step-free, width or both finds a route; lists each option that works | UI offers each listed option; never relaxed silently |
 | `blocked_by_exclusions` | Exclusions are active and only they block every route | UI says the reported blockages leave no way through |
-| `destination_reached` | `reroute` only: the new origin is within 5 m of a goal on the same floor | The session moves to arrival |
+| `destination_reached` | `reroute` only: the new origin is within 5 m of a goal on the same floor | The session applies the arrival rule for the destination type (proposal 4.8.14): arrival for an `outdoor_point`, the "I've arrived" prompt for an `indoor_room` |
 | `unresolved_endpoint` | An endpoint is not in the graph, or a building has no way in | Raised before the search runs |
 
-The operations in proposal 4.6 are thin wrappers over the one search:
+These are the search-layer operations behind the Route Finder operations of the same names in proposal 4.6.2. Each 4.6.2 operation calls one of them and passes the resulting `Path`s through IOPE-3, so callers outside the Route Finder only ever see Routes. They are thin wrappers over the one search:
 
 | Operation | Inputs | Output |
 | --- | --- | --- |
@@ -313,7 +315,7 @@ The operations in proposal 4.6 are thin wrappers over the one search:
 | `walkingLeg` | Two node IDs, `Constraints` | `Outcome` |
 
 - **`baselineRoute`** calls the search with `standard`.
-- **`reroute`** first checks `destination_reached` (so a new origin that is itself a goal gives `destination_reached`, not `same_place`): a Dijkstra from the origin over public edges, under the same constraints and exclusions as the route, bounded by 5 m of walked length (not cost), that never crosses a stair or elevator edge, reaches a goal node. Not crossing vertical edges keeps proposal 4.6.2's "on the destination's floor" true without a separate floor check, and it works for building and GPS destinations, which have no single floor. Otherwise it searches with the profile of the option the **user picked**: all-indoor, mostly-outdoor or exclude-stairs if they picked that (when the option carries several of these labels, the first in search order wins), including a baseline labelled all-indoor by the repeat rule; `standard` otherwise. Mostly-outdoor recomputes its origin building from the new origin. If the targeted profile finds nothing (a Stay Indoors user who has walked outside), the reroute falls back to `standard`.
+- **`reroute`** first checks `destination_reached` (so a new origin that is itself a goal gives `destination_reached`, not `same_place`): a Dijkstra from the origin over public edges, under the same constraints and exclusions as the route, bounded by 5 m of walked length (not cost), that expands only nodes on the origin's floor (the same `floor_id`, or no floor for an outdoor origin), reaches a goal node. A goal node counts on any floor: a building's entrance nodes carry its floor while standing outside, and its connector ends sit on its side of the crossing. Comparing floors rather than blocking stair and elevator edges also stops ramps to a mezzanine and zero-length connector crossings into another building. It keeps proposal 4.6.2's "on the destination's floor" true, and it works for building and GPS destinations, which have no single floor. Otherwise it searches with the profile of the option the **user picked**: all-indoor, mostly-outdoor or exclude-stairs if they picked that (when the option carries several of these labels, the first in search order wins), including a baseline labelled all-indoor by the repeat rule; `standard` otherwise. Mostly-outdoor recomputes its origin building from the new origin. If the targeted profile finds nothing (a Stay Indoors user who has walked outside), the reroute falls back to `standard`.
 - **`walkingLeg`** (Stretch Goal 1) calls the search between two nodes.
 - **`alternativeRoutes`** calls it once per requested profile.
 
@@ -354,12 +356,16 @@ IOPE-2's acceptance criterion says "every route between any two public points". 
 | A private room cut off from public space | `private_access_only`, without a search |
 | Step-free and width both on, only dropping both helps | `no_route_under_constraints` naming both |
 | A route blocked only by exclusions | `blocked_by_exclusions` |
+| A route found only when exclusions and step-free are both dropped | `blocked_by_exclusions` |
+| Destination near a ramp to a mezzanine, or across a connector, within 5 m | No `destination_reached`; a normal route |
+| GPS start on an edge that fails step-free, with a passing edge farther away | Snaps to the passing edge; the whole split edge never appears in the path |
 | Start at an exit-only entrance, no constraints or exclusions | `no_route` |
 | Start on an excluded elevator landing | Steps off into the corridor; never rides the excluded elevator |
 | Dropping step-free alone and width alone both work | Both listed as options |
 | Two parallel hallways | Two distinct `path_id`s, both kept as alternatives when both qualify |
 | A penalty round that repeats | No further penalty rounds run |
 | Reroute on an all-indoor route from outdoors | Falls back to `standard` |
+| Reroute from the destination room's attach node, and from the room node itself | `destination_reached` in both cases, never `same_place` |
 
 ## Build order
 
