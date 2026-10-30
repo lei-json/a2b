@@ -67,7 +67,7 @@ extension RouteIndex {
     static func build(_ graph: MapGraph) -> Result<RouteIndex, RouteIndexError> {
         Result { () throws(RouteIndexError) -> RouteIndex in
             let nodes = graph.nodes.sorted { $0.nodeID < $1.nodeID }
-            // build() is public and takes any arrays, so a repeated ID is an error, not a crash.
+            // RouteSearch.build is public and takes any arrays, so a repeated ID is an error, not a crash.
             let slotOf = Dictionary(nodes.enumerated().map { ($1.nodeID, $0) }, uniquingKeysWith: { first, _ in first })
             let buildingOf = Dictionary(graph.floors.map { ($0.floorID, $0.buildingID) }, uniquingKeysWith: { a, _ in a })
             guard slotOf.count == nodes.count, buildingOf.count == graph.floors.count,

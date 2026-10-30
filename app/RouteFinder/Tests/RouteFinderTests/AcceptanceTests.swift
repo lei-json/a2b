@@ -96,6 +96,7 @@ func dijkstra(_ trip: Trip) -> [Int] {
 /// Dictionary iteration, that a single-process test cannot.
 @Test func pathIDsMatchTheGoldenFile() throws {
     let (graph, finder) = try loadFinder("A2B_FIXTURE")
+    let outdoor = try RouteSearch.build(outdoorGraph()).get()
     func route(_ from: String, _ to: Endpoint, _ constraints: Constraints = none) throws -> RoutePath? {
         finder.baselineRoute(from: Endpoint(node: try graph.node(from)), to: to, constraints: constraints).path
     }
@@ -112,6 +113,11 @@ func dijkstra(_ trip: Trip) -> [Int] {
             request: try #require(AlternativeRequest(penaltyRounds: 3))).paths.first),
         ("dow201-ggbl2201", route("DOW-201", room("GGBL-2201"))),
         ("dow401-ggbl-building", route("DOW-401", finder.buildingEndpoint("GGBL"))),
+        // The GPS overlay is the one place a Dictionary is iterated, so its order must not leak into a path.
+        ("outdoor-gps-same-edge", outdoor.baselineRoute(from: Endpoint(x: 14, y: 1), to: Endpoint(x: 18, y: 1),
+                                                        constraints: none).path),
+        ("outdoor-gps-b101-step-free", outdoor.baselineRoute(from: Endpoint(x: 19.6, y: -2), to: Endpoint(node: 15),
+                                                             constraints: Constraints(stepFree: true)).path),
     ]
     let lines = requests.map { "\($0),\($1?.pathID ?? "none")" }
     let golden = try String(contentsOf: URL(filePath: #filePath).deletingLastPathComponent()

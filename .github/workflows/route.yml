@@ -14,11 +14,15 @@ jobs:
         shell: bash -el {0}
     env:
       A2B_PACKAGE: ${{ github.workspace }}/build/a2b_map.sqlite
-      A2B_FIXTURE: ${{ runner.temp }}/fixture/build/a2b_map.sqlite
-      A2B_EXPECTED_PACKAGE: ${{ runner.temp }}/expected_package.csv
-      A2B_EXPECTED_FIXTURE: ${{ runner.temp }}/expected_fixture.csv
-      A2B_EXPECTED_CONSTRAINED: ${{ runner.temp }}/constrained
     steps:
+      # The runner context is unavailable in job-level env, so temp paths are exported here.
+      - run: |
+          {
+            echo "A2B_FIXTURE=$RUNNER_TEMP/fixture/build/a2b_map.sqlite"
+            echo "A2B_EXPECTED_PACKAGE=$RUNNER_TEMP/expected_package.csv"
+            echo "A2B_EXPECTED_FIXTURE=$RUNNER_TEMP/expected_fixture.csv"
+            echo "A2B_EXPECTED_CONSTRAINED=$RUNNER_TEMP/constrained"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
       # Cached by environment.yml, so a pinned environment is downloaded once, not on every 10x-billed run.
       - uses: actions/cache@v4
