@@ -19,8 +19,10 @@ func handWorkedFixtureCost(from: String, to: String, cost: Int, uses kind: Edge.
     let path = try #require(finder.baselineRoute(from: Endpoint(node: try graph.node("GGBL-1640")),
                                                  to: Endpoint(node: try graph.node("GGBL-1644")), constraints: none).path)
     #expect(path.costMS == 0)
-    #expect(try path.halfEdges.map { try graph.edge($0.edgeID).kind } == [.spur, .spur])
-    #expect(path.nodeIDs[1] == 226)
+    let spurs = try path.halfEdges.map { try graph.edge($0.edgeID) }
+    #expect(spurs.map(\.kind) == [.spur, .spur])
+    // Spurs run attach -> room, so both rooms hang on the node the path passes through; no hard-coded id to go stale.
+    #expect(Set(spurs.map(\.fromNode)) == [path.nodeIDs[1]])
 }
 
 @Test func suiteMemberToItsParent() throws {
