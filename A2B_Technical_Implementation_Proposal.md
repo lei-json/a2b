@@ -526,12 +526,12 @@ Goal: a user picks any two points in or around GGBL and Dow, sees two or three r
 
 **Status, Oct 26: VCN-1–3 implemented.** The conversion tool (S3) was finished Oct 20, a week ahead of plan, and hardened Oct 26 after three code reviews. It builds a package from Dow 2 and GGBL 1 with zero rejections. S1 is done. S2 (the second-person review of each floor) and the remaining real-floor checks are still open. Full detail is in the VCN-1–3 implementation plan.
 
-| Oct 26 build | Result |
+| Oct 30 build (GGBL 1 retraced) | Result |
 | --- | --- |
 | Floors in the package | DOW-2 and GGBL-1, both level 2 |
-| Nodes / edges / room rows | 436 / 442 / 234 (58 of them suite members) |
+| Nodes / edges / room rows | 434 / 440 / 234 (58 of them suite members) |
 | Rejections / warnings | 0 / 2: GGBL1-EECS2 waits for EECS floor 2; a 2.2 m stair line on GGBL hallway 47 has step\_free = no |
-| Traced hallway length vs. corridor edge length | Equal to the millimetre: Dow 406.47 m, GGBL 688.97 m |
+| Traced hallway length vs. corridor edge length | Equal to the millimetre: Dow 406.47 m, GGBL 682.65 m |
 | DOW2-GGBL1 doorway gap | 0 m |
 | Repeat build | Same checksum both times |
 | Tests | 107 pytest tests, all passing; CI builds twice and compares checksums |
