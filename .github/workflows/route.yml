@@ -1,0 +1,40 @@
+name: route
+
+# macOS runners bill at 10x on private repos, so this runs on pull requests only; run the same swift test command locally before pushing.
+on:
+  pull_request:
+    branches: [master]
+    paths: ["app/RouteFinder/**", "map/**", "tools/convert/**", ".github/workflows/route.yml"]
+
+jobs:
+  test:
+    runs-on: macos-26
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      A2B_PACKAGE: ${{ github.workspace }}/build/a2b_map.sqlite
+      A2B_FIXTURE: ${{ runner.temp }}/fixture/build/a2b_map.sqlite
+      A2B_EXPECTED_PACKAGE: ${{ runner.temp }}/expected_package.csv
+      A2B_EXPECTED_FIXTURE: ${{ runner.temp }}/expected_fixture.csv
+    steps:
+      - uses: actions/checkout@v5
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          environment-file: tools/convert/environment.yml
+          activate-environment: a2b
+      - name: Build the package and the multi-floor fixture
+        working-directory: tools/convert
+        run: |
+          python -m a2b_convert build
+          PYTHONPATH=.:tests python -m fixtures.make_fixtures multi_floor "$RUNNER_TEMP/fixture"
+      - name: Oracle
+        working-directory: tools/convert
+        run: |
+          python -m a2b_convert oracle "$A2B_PACKAGE" "$A2B_EXPECTED_PACKAGE"
+          python -m a2b_convert oracle "$A2B_FIXTURE" "$A2B_EXPECTED_FIXTURE"
+      # Optimized: the all-pairs check takes about 6 minutes as a debug build and 15 seconds as release.
+      - name: swift test
+        working-directory: app/RouteFinder
+        run: swift test -c release -Xswiftc -enable-testing

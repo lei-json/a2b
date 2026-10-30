@@ -27,6 +27,7 @@ conda env create -f environment.yml                 # once: env "a2b", exact num
 cd tools/convert
 conda run -n a2b python -m a2b_convert validate     # VCN-1 only: what tracers run before review
 conda run -n a2b python -m a2b_convert build        # VCN-1..3 -> build/a2b_map.sqlite + build/floorplans/
+conda run -n a2b python -m a2b_convert oracle PACKAGE OUT.csv   # IOPE-2 all-pairs expected costs
 conda run -n a2b python -m pytest -q                # 107 tests
 ```
 
