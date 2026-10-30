@@ -17,13 +17,25 @@ jobs:
       A2B_FIXTURE: ${{ runner.temp }}/fixture/build/a2b_map.sqlite
       A2B_EXPECTED_PACKAGE: ${{ runner.temp }}/expected_package.csv
       A2B_EXPECTED_FIXTURE: ${{ runner.temp }}/expected_fixture.csv
+      A2B_EXPECTED_CONSTRAINED: ${{ runner.temp }}/constrained
     steps:
       - uses: actions/checkout@v5
+      # Cached by environment.yml, so a pinned environment is downloaded once, not on every 10x-billed run.
+      - uses: actions/cache@v4
+        with:
+          path: ~/conda_pkgs_dir
+          key: conda-${{ runner.os }}-${{ hashFiles('tools/convert/environment.yml') }}
       - uses: conda-incubator/setup-miniconda@v3
         with:
-          miniforge-version: latest
+          miniforge-version: 26.9.4-1
           environment-file: tools/convert/environment.yml
           activate-environment: a2b
+          pkgs-dirs: ~/conda_pkgs_dir
+      - uses: actions/cache@v4
+        with:
+          path: app/RouteFinder/.build
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('app/RouteFinder/Package.swift', 'app/RouteFinder/Sources/**') }}
+          restore-keys: swiftpm-${{ runner.os }}-
       - name: Build the package and the multi-floor fixture
         working-directory: tools/convert
         run: |
@@ -34,6 +46,15 @@ jobs:
         run: |
           python -m a2b_convert oracle "$A2B_PACKAGE" "$A2B_EXPECTED_PACKAGE"
           python -m a2b_convert oracle "$A2B_FIXTURE" "$A2B_EXPECTED_FIXTURE"
+          # IOPE-A1: every combination of step-free, a 0.9 m width limit and the elevator excluded.
+          mkdir -p "$A2B_EXPECTED_CONSTRAINED"
+          for sf in 0 1; do for w in none 0.9; do for e in none DOW-ELEV-1; do
+            args=()
+            [ "$sf" = 1 ] && args+=(--step-free)
+            [ "$w" != none ] && args+=(--min-width "$w")
+            [ "$e" != none ] && args+=(--exclude-vlink "$e")
+            python -m a2b_convert oracle "$A2B_FIXTURE" "$A2B_EXPECTED_CONSTRAINED/constrained_${sf}_${w}_${e}.csv" "${args[@]}"
+          done; done; done
       # Optimized: the all-pairs check takes about 6 minutes as a debug build and 15 seconds as release.
       - name: swift test
         working-directory: app/RouteFinder

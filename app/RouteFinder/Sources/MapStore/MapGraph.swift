@@ -1,11 +1,11 @@
 /// The shared graph (S6): every column of the package's `nodes`, `edges`, `floors` and `vertical_landings` tables
 /// (proposal 4.4.1), plus the manifest checksum. Built once per launch and never changed.
 public struct MapGraph: Sendable {
-    public var nodes: [Node]
-    public var edges: [Edge]
-    public var floors: [Floor]
-    public var landings: [Landing]
-    public var checksum: String
+    public let nodes: [Node]
+    public let edges: [Edge]
+    public let floors: [Floor]
+    public let landings: [Landing]
+    public let checksum: String
 
     public init(nodes: [Node], edges: [Edge], floors: [Floor], landings: [Landing], checksum: String) {
         self.nodes = nodes
@@ -19,13 +19,13 @@ public struct MapGraph: Sendable {
 public struct Node: Sendable, Hashable {
     public enum Kind: String, Sendable { case junction, attach, room, vertical, connector, entrance, stop }
 
-    public var nodeID: Int
-    public var kind: Kind
-    public var floorID: String?
-    public var level: Double?
-    public var x: Double
-    public var y: Double
-    public var refID: String?
+    public let nodeID: Int
+    public let kind: Kind
+    public let floorID: String?
+    public let level: Double?
+    public let x: Double
+    public let y: Double
+    public let refID: String?
 
     public init(nodeID: Int, kind: Kind, floorID: String?, level: Double?, x: Double, y: Double, refID: String?) {
         self.nodeID = nodeID
@@ -46,30 +46,29 @@ public struct Edge: Sendable, Hashable {
     public enum Access: String, Sendable { case `public`, `private`, service }
     public enum Entry: String, Sendable { case open, cardAccess = "card_access" }
 
-    public var edgeID: Int
-    public var fromNode: Int
-    public var toNode: Int
-    public var kind: Kind
-    public var transitionType: TransitionType?
-    public var refID: String?
-    public var lengthM: Double
-    public var access: Access
-    public var stepFree: Bool
-    public var minClearWidthM: Double?
-    public var entry: Entry
-    public var covered: Bool
-    public var widthM: Double
-    public var name: String?
-    public var shape: String
-    public var startBearingDeg: Double?
-    public var endBearingDeg: Double?
-    public var exitOnly: Bool
+    public let edgeID: Int
+    public let fromNode: Int
+    public let toNode: Int
+    public let kind: Kind
+    public let transitionType: TransitionType?
+    public let refID: String?
+    public let lengthM: Double
+    public let access: Access
+    public let stepFree: Bool
+    public let minClearWidthM: Double?
+    public let entry: Entry
+    public let covered: Bool
+    public let widthM: Double
+    public let name: String?
+    public let shape: String
+    public let startBearingDeg: Double?
+    public let endBearingDeg: Double?
+    public let exitOnly: Bool
 
-    public init(edgeID: Int, fromNode: Int, toNode: Int, kind: Kind, transitionType: TransitionType? = nil,
-                refID: String? = nil, lengthM: Double, access: Access = .public, stepFree: Bool = true,
-                minClearWidthM: Double? = nil, entry: Entry = .open, covered: Bool = true, widthM: Double = 2.5,
-                name: String? = nil, shape: String, startBearingDeg: Double? = nil, endBearingDeg: Double? = nil,
-                exitOnly: Bool = false) {
+    public init(edgeID: Int, fromNode: Int, toNode: Int, kind: Kind, transitionType: TransitionType?, refID: String?,
+                lengthM: Double, access: Access, stepFree: Bool, minClearWidthM: Double?, entry: Entry, covered: Bool,
+                widthM: Double, name: String?, shape: String, startBearingDeg: Double?, endBearingDeg: Double?,
+                exitOnly: Bool) {
         self.edgeID = edgeID
         self.fromNode = fromNode
         self.toNode = toNode
@@ -92,20 +91,19 @@ public struct Edge: Sendable, Hashable {
 }
 
 public struct Floor: Sendable, Hashable {
-    public var floorID: String
-    public var buildingID: String
-    public var label: String
-    public var level: Double
-    public var floorHeightM: Double
-    public var floorplanImage: String
-    public var imageLeft: Double
-    public var imageBottom: Double
-    public var imageRight: Double
-    public var imageTop: Double
+    public let floorID: String
+    public let buildingID: String
+    public let label: String
+    public let level: Double
+    public let floorHeightM: Double
+    public let floorplanImage: String
+    public let imageLeft: Double
+    public let imageBottom: Double
+    public let imageRight: Double
+    public let imageTop: Double
 
-    public init(floorID: String, buildingID: String, label: String, level: Double, floorHeightM: Double = 4,
-                floorplanImage: String = "", imageLeft: Double = 0, imageBottom: Double = 0, imageRight: Double = 0,
-                imageTop: Double = 0) {
+    public init(floorID: String, buildingID: String, label: String, level: Double, floorHeightM: Double,
+                floorplanImage: String, imageLeft: Double, imageBottom: Double, imageRight: Double, imageTop: Double) {
         self.floorID = floorID
         self.buildingID = buildingID
         self.label = label
@@ -120,9 +118,9 @@ public struct Floor: Sendable, Hashable {
 }
 
 public struct Landing: Sendable, Hashable {
-    public var vlinkID: String
-    public var nodeID: Int
-    public var level: Double
+    public let vlinkID: String
+    public let nodeID: Int
+    public let level: Double
 
     public init(vlinkID: String, nodeID: Int, level: Double) {
         self.vlinkID = vlinkID

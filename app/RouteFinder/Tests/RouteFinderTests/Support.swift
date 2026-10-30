@@ -11,29 +11,31 @@ func dataURL(_ variable: String) throws -> URL {
     return URL(filePath: path)
 }
 
-func loadFinder(_ variable: String) throws -> (graph: MapGraph, finder: RouteFinder) {
+func loadFinder(_ variable: String) throws -> (graph: MapGraph, finder: RouteSearch) {
     let graph = try loadPackage(at: dataURL(variable)).get()
-    return (graph, try RouteFinder.build(graph).get())
+    return (graph, try RouteSearch.build(graph).get())
 }
 
-/// The oracle's `from_node,to_node,cost_ms` rows, with nil where there is no route.
-func expectedCosts(_ variable: String) throws -> [(from: Int, to: Int, cost: Int?)] {
-    try String(contentsOf: dataURL(variable), encoding: .utf8).split(separator: "\n").dropFirst().map { line in
+/// The oracle's `from_node,to_node,cost_ms` rows, with nil where there is no route. A malformed row records one
+/// failure instead of crashing the run.
+func expectedCosts(at url: URL) throws -> [(from: Int, to: Int, cost: Int?)] {
+    try String(contentsOf: url, encoding: .utf8).split(separator: "\n").dropFirst().map { line in
         let fields = line.split(separator: ",", omittingEmptySubsequences: false)
-        return (Int(fields[0])!, Int(fields[1])!, Int(fields[2]))
+        try #require(fields.count == 3, "malformed oracle row \(line)")
+        return (try #require(Int(fields[0])), try #require(Int(fields[1])), Int(fields[2]))
     }
 }
 
 extension MapGraph {
-    func node(_ refID: String, _ kind: Node.Kind = .room) -> Int {
-        nodes.first { $0.refID == refID && $0.kind == kind }!.nodeID
+    func node(_ refID: String, _ kind: Node.Kind = .room) throws -> Int {
+        try #require(nodes.first { $0.refID == refID && $0.kind == kind }, "no \(kind) node \(refID)").nodeID
     }
 
-    func edge(_ id: Int) -> Edge { edges.first { $0.edgeID == id }! }
+    func edge(_ id: Int) throws -> Edge { try #require(edges.first { $0.edgeID == id }, "no edge \(id)") }
 }
 
 extension Outcome {
-    var path: Path? {
+    var path: RoutePath? {
         if case .path(let path) = self { path } else { nil }
     }
 }
@@ -44,9 +46,10 @@ extension Outcome {
 /// exit-only entrance at (40, -5) onto a path round to its main entrance, and a stepped outdoor spur runs south from
 /// (20, 0).
 func outdoorGraph() -> MapGraph {
-    let floors = [Floor(floorID: "A-1", buildingID: "A", label: "1", level: 1),
-                  Floor(floorID: "A-1M", buildingID: "A", label: "1M", level: 1.5),
-                  Floor(floorID: "B-1", buildingID: "B", label: "1", level: 1)]
+    let floors = [("A-1", "A", "1", 1.0), ("A-1M", "A", "1M", 1.5), ("B-1", "B", "1", 1.0)].map { id, building, label, level in
+        Floor(floorID: id, buildingID: building, label: label, level: level, floorHeightM: 4, floorplanImage: "",
+              imageLeft: 0, imageBottom: 0, imageRight: 0, imageTop: 0)
+    }
     let nodes: [Node] = [
         (1, .attach, "A-1", 0, 0, nil), (2, .attach, "A-1", 5, 0, nil), (3, .room, "A-1", 5, 0, "A-101"),
         (4, .attach, "A-1", 10, 0, nil), (5, .entrance, "A-1", 10, 0, "A-E-MAIN"), (6, .attach, "A-1", 19.5, 5, nil),
@@ -68,10 +71,11 @@ func outdoorGraph() -> MapGraph {
         let (a, b) = (nodes.first { $0.nodeID == from }!, nodes.first { $0.nodeID == to }!)
         let shape = [(a.x, a.y)] + points + [(b.x, b.y)]
         let length = zip(shape, shape.dropFirst()).map { hypot($1.0 - $0.0, $1.1 - $0.1) }.reduce(0, +)
-        return Edge(edgeID: id, fromNode: from, toNode: to, kind: kind, transitionType: transition, lengthM: length,
-                    stepFree: stepFree, covered: covered,
+        return Edge(edgeID: id, fromNode: from, toNode: to, kind: kind, transitionType: transition, refID: nil,
+                    lengthM: length, access: .public, stepFree: stepFree, minClearWidthM: nil, entry: .open,
+                    covered: covered, widthM: 2.5, name: nil,
                     shape: shape.map { String(format: "%.3f %.3f", $0.0, $0.1) }.joined(separator: ";"),
-                    exitOnly: exitOnly)
+                    startBearingDeg: nil, endBearingDeg: nil, exitOnly: exitOnly)
     }
     let edges = [
         edge(1, 1, 2, .corridor), edge(2, 2, 3, .spur), edge(3, 2, 4, .corridor),
@@ -91,4 +95,15 @@ func outdoorGraph() -> MapGraph {
                     landings: [Landing(vlinkID: "A-RAMP-1", nodeID: 24, level: 1),
                                Landing(vlinkID: "A-RAMP-1", nodeID: 25, level: 1.5)],
                     checksum: "outdoor-fixture")
+}
+
+extension Edge {
+    /// A copy with some columns changed, for tests that break a map on purpose.
+    func with(edgeID: Int? = nil, fromNode: Int? = nil, toNode: Int? = nil, lengthM: Double? = nil,
+              transitionType: Edge.TransitionType?? = nil) -> Edge {
+        Edge(edgeID: edgeID ?? self.edgeID, fromNode: fromNode ?? self.fromNode, toNode: toNode ?? self.toNode, kind: kind,
+             transitionType: transitionType ?? self.transitionType, refID: refID, lengthM: lengthM ?? self.lengthM, access: access,
+             stepFree: stepFree, minClearWidthM: minClearWidthM, entry: entry, covered: covered, widthM: widthM,
+             name: name, shape: shape, startBearingDeg: startBearingDeg, endBearingDeg: endBearingDeg, exitOnly: exitOnly)
+    }
 }

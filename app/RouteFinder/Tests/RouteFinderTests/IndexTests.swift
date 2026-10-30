@@ -4,8 +4,9 @@ import Testing
 
 @Test func indexHoldsPublicHalfEdgesOnly() throws {
     let (graph, finder) = try loadFinder("A2B_PACKAGE")
-    #expect(graph.edges.filter { $0.access == .public }.count == 433)
-    #expect(finder.index.halves.count == 866)
+    // Counted from the package, so a tracing edit never breaks the test: two halves per public edge, one per exit-only.
+    let publicEdges = graph.edges.filter { $0.access == .public }
+    #expect(finder.index.halves.count == 2 * publicEdges.count - publicEdges.filter(\.exitOnly).count)
     #expect(finder.index.halves.allSatisfy { finder.index.edges[$0.edge].isPublic })
 }
 
@@ -26,21 +27,27 @@ import Testing
 }
 
 @Test(arguments: ["spur with length", "transition reversed", "shorter than its chord", "room passed through",
-                  "dangling node"])
+                  "dangling node", "level not a half", "typeless transition"])
 func indexRefusesABrokenMap(breakage: String) {
-    var graph = outdoorGraph()
+    let graph = outdoorGraph()
+    var (nodes, edges) = (graph.nodes, graph.edges)
     switch breakage {
-    case "spur with length": graph.edges[1].lengthM = 0.5
-    case "transition reversed": (graph.edges[3].fromNode, graph.edges[3].toNode) = (5, 4)
-    case "shorter than its chord": graph.edges[0].lengthM = 4
-    case "room passed through":
-        graph.edges.append(Edge(edgeID: 99, fromNode: 3, toNode: 1, kind: .corridor, lengthM: 5, shape: ""))
-    default: graph.edges[0].toNode = 1000
+    case "spur with length": edges[1] = edges[1].with(lengthM: 0.5)
+    case "transition reversed": edges[3] = edges[3].with(fromNode: 5, toNode: 4)
+    case "shorter than its chord": edges[0] = edges[0].with(lengthM: 4)
+    case "room passed through": edges.append(edges[0].with(edgeID: 99, fromNode: 3, toNode: 1))
+    case "level not a half":
+        nodes[0] = Node(nodeID: 1, kind: .attach, floorID: "A-1", level: 1.3, x: 0, y: 0, refID: nil)
+    case "typeless transition": edges[3] = edges[3].with(transitionType: .some(nil))
+    default: edges[0] = edges[0].with(toNode: 1000)
     }
-    #expect(throws: RouteIndexError.self) { try RouteFinder.build(graph).get() }
+    #expect(throws: RouteIndexError.self) {
+        try RouteSearch.build(MapGraph(nodes: nodes, edges: edges, floors: graph.floors, landings: graph.landings,
+                                       checksum: graph.checksum)).get()
+    }
 }
 
 @Test func outdoorFixtureBuilds() throws {
-    let finder = try RouteFinder.build(outdoorGraph()).get()
-    #expect(Set(finder.index.part).count == 1)
+    let finder = try RouteSearch.build(outdoorGraph()).get()
+    #expect(Set(finder.index.component).count == 1)
 }

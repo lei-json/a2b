@@ -9,7 +9,7 @@ import Testing
 @Test(arguments: [("A2B_PACKAGE", "A2B_EXPECTED_PACKAGE"), ("A2B_FIXTURE", "A2B_EXPECTED_FIXTURE")])
 func everyPairMatchesTheOracle(package: String, expected: String) throws {
     let (graph, finder) = try loadFinder(package)
-    let rows = try expectedCosts(expected)
+    let rows = try expectedCosts(at: dataURL(expected))
     let access = Dictionary(uniqueKeysWithValues: graph.edges.map { ($0.edgeID, $0.access) })
     let rooms = Set(graph.nodes.filter { $0.kind == .room }.map(\.nodeID))
     var failures: [String] = []
@@ -33,6 +33,27 @@ func everyPairMatchesTheOracle(package: String, expected: String) throws {
     #expect(!rows.isEmpty)
 }
 
+/// IOPE-A1, checked independently: the Python oracle applies step-free, the 0.9 m width limit and the elevator
+/// exclusion with its own filter, so a bug in `allows` cannot pass by agreeing with itself. Files are
+/// `constrained_<0|1>_<none|0.9>_<none|DOW-ELEV-1>.csv` in A2B_EXPECTED_CONSTRAINED.
+@Test(arguments: [false, true], [nil, 0.9])
+func constrainedPairsMatchTheOracle(stepFree: Bool, minWidthM: Double?) throws {
+    let (_, finder) = try loadFinder("A2B_FIXTURE")
+    let directory = try dataURL("A2B_EXPECTED_CONSTRAINED")
+    var failures: [String] = []
+    for excluded in [nil, "DOW-ELEV-1"] {
+        let name = "constrained_\(stepFree ? 1 : 0)_\(minWidthM.map { "\($0)" } ?? "none")_\(excluded ?? "none").csv"
+        let file = directory.appending(path: name)
+        try #require(FileManager.default.fileExists(atPath: file.path), "missing \(name)")
+        let constraints = Constraints(stepFree: stepFree, minWidthM: minWidthM, excludedVerticalLinks: excluded.map { [$0] } ?? [])
+        for (from, to, cost) in try expectedCosts(at: file) {
+            let found = finder.baselineRoute(from: Endpoint(node: from), to: Endpoint(node: to), constraints: constraints)
+            if found.path?.costMS != cost { failures.append("\(name) \(from) → \(to): \(found) ≠ \(cost as Any)") }
+        }
+    }
+    #expect(failures.isEmpty, "\(failures.count) failures, first: \(failures.prefix(5))")
+}
+
 /// IOPE-A1: on the multi-floor fixture, A* agrees with a plain Dijkstra under every combination of step-free, a
 /// 0.9 m width limit and the elevator excluded.
 @Test(arguments: [false, true], [nil, 0.9])
@@ -43,12 +64,12 @@ func constrainedPairsMatchDijkstra(stepFree: Bool, minWidthM: Double?) throws {
     for excluded in [[], ["DOW-ELEV-1"]] {
         let constraints = Constraints(stepFree: stepFree, minWidthM: minWidthM, excludedVerticalLinks: excluded)
         for origin in publicNodes {
-            let other = publicNodes.first { $0 != origin }!
+            let other = try #require(publicNodes.first { $0 != origin })
             guard case .trip(let trip, _) = finder.resolve(Endpoint(node: origin), Endpoint(node: other), constraints)
             else { continue }
-            let best = dijkstra(trip, Filter(constraints))
+            let best = dijkstra(trip)
             for goal in publicNodes where goal != origin {
-                let expected = best[finder.index.slotOf[goal]!]
+                let expected = best[try #require(finder.index.slotOf[goal])]
                 let found = finder.baselineRoute(from: Endpoint(node: origin), to: Endpoint(node: goal),
                                                  constraints: constraints).path?.costMS
                 if found != (expected == .max ? nil : expected) { failures.append("\(origin) → \(goal) \(constraints)") }
@@ -58,14 +79,14 @@ func constrainedPairsMatchDijkstra(stepFree: Bool, minWidthM: Double?) throws {
     #expect(failures.isEmpty, "\(failures.count) failures, first: \(failures.prefix(5))")
 }
 
-func dijkstra(_ trip: Trip, _ filter: Filter) -> [Int] {
+func dijkstra(_ trip: Trip) -> [Int] {
     var best = [Int](repeating: .max, count: trip.count)
     var done = [Bool](repeating: false, count: trip.count)
     for start in trip.starts { best[start] = 0 }
     while let u = (0..<trip.count).filter({ !done[$0] && best[$0] < .max }).min(by: { best[$0] < best[$1] }) {
         done[u] = true
         trip.forEachOutgoing(u) { half in
-            if trip.allows(half, filter, .standard) { best[half.to] = min(best[half.to], best[u] + half.cost) }
+            if trip.allows(half, trip.filter, .standard) { best[half.to] = min(best[half.to], best[u] + half.cost) }
         }
     }
     return best
@@ -75,12 +96,12 @@ func dijkstra(_ trip: Trip, _ filter: Filter) -> [Int] {
 /// Dictionary iteration, that a single-process test cannot.
 @Test func pathIDsMatchTheGoldenFile() throws {
     let (graph, finder) = try loadFinder("A2B_FIXTURE")
-    func route(_ from: String, _ to: Endpoint, _ constraints: Constraints = none) -> Path? {
-        finder.baselineRoute(from: Endpoint(node: graph.node(from)), to: to, constraints: constraints).path
+    func route(_ from: String, _ to: Endpoint, _ constraints: Constraints = none) throws -> RoutePath? {
+        finder.baselineRoute(from: Endpoint(node: try graph.node(from)), to: to, constraints: constraints).path
     }
-    let room = { Endpoint(node: graph.node($0)) }
-    let parallel = route("DOW-301", room("DOW-302"))!
-    let requests: [(String, Path?)] = [
+    func room(_ refID: String) throws -> Endpoint { Endpoint(node: try graph.node(refID)) }
+    let parallel = try #require(try route("DOW-301", room("DOW-302")))
+    let requests: [(String, RoutePath?)] = try [
         ("dow101-dow201", route("DOW-101", room("DOW-201"))),
         ("dow101-dow501", route("DOW-101", room("DOW-501"))),
         ("dow101-dow501-step-free", route("DOW-101", room("DOW-501"), Constraints(stepFree: true))),
@@ -88,7 +109,7 @@ func dijkstra(_ trip: Trip, _ filter: Filter) -> [Int] {
         ("dow301-dow302", parallel),
         ("dow301-dow302-penalty-1", finder.alternativeRoutes(
             from: room("DOW-301"), to: room("DOW-302"), constraints: none, baseline: parallel,
-            request: AlternativeRequest(penaltyRounds: 3)!).paths.first),
+            request: try #require(AlternativeRequest(penaltyRounds: 3))).paths.first),
         ("dow201-ggbl2201", route("DOW-201", room("GGBL-2201"))),
         ("dow401-ggbl-building", route("DOW-401", finder.buildingEndpoint("GGBL"))),
     ]

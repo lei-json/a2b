@@ -5,7 +5,8 @@ import MapStore
 struct Overlay: Sendable {
     var base = 0
     var points: [(x: Double, y: Double)] = []
-    var parts: [Int] = []
+    /// The connected component of each temporary node: its edge's.
+    var components: [Int] = []
     var halves: [Int: [Half]] = [:]
     /// Edges whose parts are in use: their whole half-edges are skipped, so a walk across a split edge has one path_id.
     var hidden: Set<Int> = []
@@ -47,7 +48,7 @@ func snap(_ index: RouteIndex, x: Double, y: Double, walkable: (Int) -> Bool) ->
 func makeOverlay(_ index: RouteIndex, _ snaps: [Snap]) -> Overlay {
     guard !snaps.isEmpty else { return Overlay(base: index.count) }
     var overlay = Overlay(base: index.count, points: snaps.map { ($0.x, $0.y) },
-                          parts: snaps.map { index.part[index.edges[$0.edge].from] })
+                          components: snaps.map { index.component[index.edges[$0.edge].from] })
     let xMM = index.xMM + snaps.map { millimetres($0.x) }, yMM = index.yMM + snaps.map { millimetres($0.y) }
     for (position, members) in Dictionary(grouping: snaps.indices, by: { snaps[$0].edge }) {
         let edge = index.edges[position]

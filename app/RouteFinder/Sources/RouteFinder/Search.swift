@@ -1,27 +1,43 @@
 import MapStore
 
-/// Which hard rules apply to one search run; the failure diagnosis re-runs with some of them dropped.
+/// The hard rules for one search run: the trip's constraints and the edges its exclusions block. They are filters,
+/// not costs, so no profile can trade them away. The failure diagnosis re-runs with some of them relaxed.
 struct Filter: Sendable {
-    var stepFree: Bool
-    var minWidthM: Double?
-    var exclusions: Bool
+    let stepFree: Bool
+    let minWidthM: Double?
+    /// Per edge position; empty when nothing is excluded or exclusions are relaxed.
+    let blocked: [Bool]
+
+    /// An unmeasured width passes and is flagged later (4.8.1).
+    func passes(_ edge: EdgeFacts, at position: Int) -> Bool {
+        if stepFree && !edge.stepFree { return false }
+        if let limit = minWidthM, let width = edge.minClearWidthM, width < limit { return false }
+        return blocked.isEmpty || !blocked[position]
+    }
+
+    func relaxing(stepFree dropStepFree: Bool = false, minWidth dropMinWidth: Bool = false,
+                  exclusions dropExclusions: Bool = false) -> Filter {
+        Filter(stepFree: stepFree && !dropStepFree, minWidthM: dropMinWidth ? nil : minWidthM,
+               blocked: dropExclusions ? [] : blocked)
+    }
 }
 
-/// A resolved request: map slots for its starts and goals, its overlay, and the edges its exclusions block. A class,
-/// so the search's closures share one reference instead of copying every array at each step.
+/// A resolved request: map slots for its starts and goals, its overlay, and its hard rules. A class, because the
+/// search's closures capture it at every step, and a struct holding the index retains each of its ~25 arrays per
+/// capture (measured: the debug all-pairs run fell from 615 s to 406 s).
 final class Trip: Sendable {
     let index: RouteIndex
     let overlay: Overlay
     let starts: [Int]
     let goals: [Int]
-    let blocked: [Bool]
+    let filter: Filter
 
-    init(index: RouteIndex, overlay: Overlay, starts: [Int], goals: [Int], blocked: [Bool]) {
+    init(index: RouteIndex, overlay: Overlay, starts: [Int], goals: [Int], filter: Filter) {
         self.index = index
         self.overlay = overlay
         self.starts = starts
         self.goals = goals
-        self.blocked = blocked
+        self.filter = filter
     }
 
     var count: Int { index.count + overlay.points.count }
@@ -29,7 +45,9 @@ final class Trip: Sendable {
     func xMM(_ slot: Int) -> Int { slot < index.count ? index.xMM[slot] : millimetres(overlay.points[slot - index.count].x) }
     func yMM(_ slot: Int) -> Int { slot < index.count ? index.yMM[slot] : millimetres(overlay.points[slot - index.count].y) }
     func floorID(_ slot: Int) -> String? { slot < index.count ? index.floorID[slot] : nil }
-    func part(_ slot: Int) -> Int { slot < index.count ? index.part[slot] : overlay.parts[slot - index.count] }
+    func component(_ slot: Int) -> Int {
+        slot < index.count ? index.component[slot] : overlay.components[slot - index.count]
+    }
     func nodeID(_ slot: Int) -> Int { slot < index.count ? index.nodeIDs[slot] : index.count - slot - 1 }
 
     /// The overlay first, then the index without the edges the overlay split.
@@ -40,12 +58,9 @@ final class Trip: Sendable {
         }
     }
 
-    /// The hard constraints are filters, not costs, so no profile can trade them away.
     func allows(_ half: Half, _ filter: Filter, _ profile: CostProfile) -> Bool {
-        (profile.excludedKinds.isEmpty || !profile.excludedKinds.contains(index.edges[half.edge].kind))
-            && (!filter.stepFree || index.edges[half.edge].stepFree)
-            && !(filter.minWidthM.map { limit in index.edges[half.edge].minClearWidthM.map { $0 < limit } ?? false } ?? false)
-            && !(filter.exclusions && !blocked.isEmpty && blocked[half.edge])
+        let edge = index.edges[half.edge]
+        return !profile.excludedKinds.contains(edge.kind) && filter.passes(edge, at: half.edge)
     }
 }
 
@@ -109,8 +124,7 @@ func search(_ trip: Trip, _ filter: Filter, _ profile: CostProfile) -> [Half]? {
         }
         return estimate[slot]
     }
-    let (index, overlay) = (trip.index, trip.overlay)
-    let standard = profile.isStandard
+    let index = trip.index
     var best = [Int](repeating: .max, count: trip.count)
     var cameFrom = [Half?](repeating: nil, count: trip.count)
     var queue = Heap()
@@ -131,23 +145,13 @@ func search(_ trip: Trip, _ filter: Filter, _ profile: CostProfile) -> [Half]? {
             }
             return path.reversed()
         }
-        // Inlined rather than through forEachOutgoing: this loop is the whole cost of a search.
-        func relax(_ half: Half) {
+        trip.forEachOutgoing(u) { half in
             guard trip.allows(half, filter, profile) else { return }
-            let g2 = g + (standard ? half.cost : profile.cost(half, index.edges[half.edge]))
+            let g2 = g + (profile.keepsStandardCosts ? half.cost : profile.cost(half, index.edges[half.edge]))
             if g2 < best[half.to] {
                 best[half.to] = g2
                 cameFrom[half.to] = half
                 queue.push(g2 + h(half.to), g2, half.to)
-            }
-        }
-        if !overlay.halves.isEmpty, let extra = overlay.halves[u] {
-            for half in extra { relax(half) }
-        }
-        if u < index.count {
-            for position in index.firstHalf[u] ..< index.firstHalf[u + 1]
-            where overlay.hidden.isEmpty || !overlay.hidden.contains(index.halves[position].edge) {
-                relax(index.halves[position])
             }
         }
     }
@@ -156,7 +160,7 @@ func search(_ trip: Trip, _ filter: Filter, _ profile: CostProfile) -> [Half]? {
 
 /// `destination_reached`: a goal within 5 m of walked length (not cost), expanding only nodes on the origin's floor.
 /// A goal counts on any floor, because a building's entrance nodes carry its floor while standing outside.
-func reachesGoal(_ trip: Trip, _ filter: Filter, withinMM limit: Int = 5000) -> Bool {
+func reachesGoal(_ trip: Trip, withinMM limit: Int = 5000) -> Bool {
     var isGoal = [Bool](repeating: false, count: trip.count)
     for goal in trip.goals { isGoal[goal] = true }
     var walked = [Int](repeating: .max, count: trip.count)
@@ -174,7 +178,7 @@ func reachesGoal(_ trip: Trip, _ filter: Filter, withinMM limit: Int = 5000) -> 
         if isGoal[u] { return true }
         trip.forEachOutgoing(u) { half in
             let (d2, v) = (d + half.lengthMM, half.to)
-            guard trip.allows(half, filter, .standard), d2 <= limit, isGoal[v] || trip.floorID(v) == floor[u],
+            guard trip.allows(half, trip.filter, .standard), d2 <= limit, isGoal[v] || trip.floorID(v) == floor[u],
                   d2 < walked[v] else { return }
             walked[v] = d2
             floor[v] = floor[u]

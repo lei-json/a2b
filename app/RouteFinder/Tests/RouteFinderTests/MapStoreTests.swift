@@ -15,10 +15,22 @@ let repositoryRoot = URL(filePath: #filePath).deletingLastPathComponent().append
 }
 
 @Test func loaderReadsEveryTable() throws {
-    let graph = try loadPackage(at: dataURL("A2B_PACKAGE")).get()
-    #expect(graph.nodes.count == 436)
-    #expect(graph.edges.count == 442)
-    #expect(Set(graph.floors.map(\.buildingID)) == ["DOW", "GGBL"])
+    let url = try dataURL("A2B_PACKAGE")
+    let graph = try loadPackage(at: url).get()
+    var db: OpaquePointer?
+    #expect(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    func count(_ table: String) -> Int {
+        var statement: OpaquePointer?
+        sqlite3_prepare_v2(db, "SELECT count(*) FROM \(table)", -1, &statement, nil)
+        defer { sqlite3_finalize(statement) }
+        sqlite3_step(statement)
+        return Int(sqlite3_column_int64(statement, 0))
+    }
+    #expect(graph.nodes.count == count("nodes"))
+    #expect(graph.edges.count == count("edges"))
+    #expect(graph.floors.count == count("floors"))
+    #expect(graph.landings.count == count("vertical_landings"))
 }
 
 @Test(arguments: [("UPDATE manifest SET value = '2' WHERE key = 'schema_version'", MapStoreError.schemaTooNew(2)),

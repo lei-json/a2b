@@ -40,8 +40,6 @@ struct RouteIndex: Sendable {
     let slotOf: [Int: Int]
     let xMM: [Int]
     let yMM: [Int]
-    let x: [Double]
-    let y: [Double]
     let halfLevel: [Int?]
     let floorID: [String?]
     let building: [String?]
@@ -51,8 +49,9 @@ struct RouteIndex: Sendable {
     /// Half-edges grouped by their starting slot: `halves[firstHalf[slot] ..< firstHalf[slot + 1]]`, sorted by edge_id.
     let firstHalf: [Int]
     let halves: [Half]
-    /// The connected part of the public graph each slot belongs to, ignoring constraints, exclusions and direction.
-    let part: [Int]
+    /// The connected component of the public graph each slot belongs to, ignoring constraints, exclusions and
+    /// direction. Named apart from a split edge's part number.
+    let component: [Int]
     let landings: [String: [Int]]
 
     var count: Int { nodeIDs.count }
@@ -68,8 +67,13 @@ extension RouteIndex {
     static func build(_ graph: MapGraph) -> Result<RouteIndex, RouteIndexError> {
         Result { () throws(RouteIndexError) -> RouteIndex in
             let nodes = graph.nodes.sorted { $0.nodeID < $1.nodeID }
-            let slotOf = Dictionary(uniqueKeysWithValues: nodes.enumerated().map { ($1.nodeID, $0) })
-            let buildingOf = Dictionary(uniqueKeysWithValues: graph.floors.map { ($0.floorID, $0.buildingID) })
+            // build() is public and takes any arrays, so a repeated ID is an error, not a crash.
+            let slotOf = Dictionary(nodes.enumerated().map { ($1.nodeID, $0) }, uniquingKeysWith: { first, _ in first })
+            let buildingOf = Dictionary(graph.floors.map { ($0.floorID, $0.buildingID) }, uniquingKeysWith: { a, _ in a })
+            guard slotOf.count == nodes.count, buildingOf.count == graph.floors.count,
+                  Set(graph.edges.map(\.edgeID)).count == graph.edges.count else {
+                throw .brokenProperty("a node, floor or edge ID appears twice")
+            }
             let building = try nodes.map { node throws(RouteIndexError) -> String? in
                 guard let floorID = node.floorID else { return nil }
                 guard let building = buildingOf[floorID] else {
@@ -78,7 +82,14 @@ extension RouteIndex {
                 return building
             }
             let xMM = nodes.map { millimetres($0.x) }, yMM = nodes.map { millimetres($0.y) }
-            let halfLevel = nodes.map { $0.level.map { Int(($0 * 2).rounded()) } }
+            // Stair and elevator costs are per half-level, so any other level would be priced wrongly.
+            let halfLevel = try nodes.map { node throws(RouteIndexError) -> Int? in
+                guard let level = node.level else { return nil }
+                guard let half = Int(exactly: level * 2) else {
+                    throw .brokenProperty("node \(node.nodeID) level \(level) is not a whole or half level")
+                }
+                return half
+            }
 
             let packageEdges = graph.edges.sorted { $0.edgeID < $1.edgeID }
             var edgeCount = [Int](repeating: 0, count: nodes.count)
@@ -91,6 +102,10 @@ extension RouteIndex {
                 edgeCount[to] += 1
                 if edge.kind == .spur { spurCount[to] += 1 }
                 let (a, b) = (nodes[from], nodes[to])
+                // A typeless transition would cost nothing and pass as a spur, so it is refused outright.
+                guard (edge.kind == .transition) == (edge.transitionType != nil) else {
+                    throw .brokenProperty("edge \(edge.edgeID) is \(edge.kind) with transition type \(edge.transitionType as Any)")
+                }
                 if edge.kind == .spur || edge.kind == .transition {
                     guard edge.lengthM == 0, a.x == b.x, a.y == b.y else {
                         throw .brokenProperty("\(edge.kind) \(edge.edgeID) has length or joins two points")
@@ -117,7 +132,8 @@ extension RouteIndex {
                     lengthMM: max(millimetres(edge.lengthM), chord), stepFree: edge.stepFree,
                     minClearWidthM: edge.minClearWidthM,
                     building: building[from] != nil && building[from] == building[to] ? building[from] : nil,
-                    isPublic: edge.access == .public, exitOnly: edge.exitOnly, shape: parseShape(edge.shape))
+                    isPublic: edge.access == .public, exitOnly: edge.exitOnly,
+                    shape: edge.kind == .outdoor || edge.kind == .entranceLink ? try parseShape(edge) : [])
             }
             for (slot, node) in nodes.enumerated() where node.kind == .room {
                 guard edgeCount[slot] == 1, spurCount[slot] == 1 else {
@@ -152,24 +168,28 @@ extension RouteIndex {
 
             return RouteIndex(
                 checksum: graph.checksum, nodeIDs: nodes.map(\.nodeID), slotOf: slotOf, xMM: xMM, yMM: yMM,
-                x: nodes.map(\.x), y: nodes.map(\.y), halfLevel: halfLevel, floorID: nodes.map(\.floorID),
+                halfLevel: halfLevel, floorID: nodes.map(\.floorID),
                 building: building, kind: nodes.map(\.kind), edges: edges,
-                edgeOf: Dictionary(uniqueKeysWithValues: edges.enumerated().map { ($1.edgeID, $0) }),
-                firstHalf: firstHalf, halves: halves, part: connectedParts(nodes.count, edges.filter(\.isPublic)),
+                edgeOf: Dictionary(edges.enumerated().map { ($1.edgeID, $0) }, uniquingKeysWith: { a, _ in a }),
+                firstHalf: firstHalf, halves: halves,
+                component: connectedComponents(nodes.count, edges.filter(\.isPublic)),
                 landings: landings)
         }
     }
 }
 
-func parseShape(_ shape: String) -> [(x: Double, y: Double)] {
-    shape.split(separator: ";").map { point in
-        let xy = point.split(separator: " ").compactMap { Double($0) }
-        return (xy.first ?? 0, xy.last ?? 0)
+/// Only outdoor edges are parsed, because only GPS snapping reads a shape. A malformed one refuses the map rather than
+/// snapping onto (0, 0).
+func parseShape(_ edge: Edge) throws(RouteIndexError) -> [(x: Double, y: Double)] {
+    let points = edge.shape.split(separator: ";").map { $0.split(separator: " ").compactMap { Double($0) } }
+    guard points.count >= 2, points.allSatisfy({ $0.count == 2 }) else {
+        throw .brokenProperty("edge \(edge.edgeID) has a malformed shape")
     }
+    return points.map { ($0[0], $0[1]) }
 }
 
-/// Union-find over public edges; each part is named by its lowest slot, so labels never depend on edge order.
-func connectedParts(_ count: Int, _ edges: [EdgeFacts]) -> [Int] {
+/// Union-find over public edges; each component is named by its lowest slot, so labels never depend on edge order.
+func connectedComponents(_ count: Int, _ edges: [EdgeFacts]) -> [Int] {
     var parent = Array(0..<count)
     func root(_ slot: Int) -> Int {
         var slot = slot

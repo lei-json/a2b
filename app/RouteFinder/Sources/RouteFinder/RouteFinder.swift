@@ -9,11 +9,11 @@ public struct Endpoint: Sendable, Hashable {
         case point(x: Double, y: Double)
     }
 
-    public var place: Place
+    public let place: Place
     /// The building this endpoint was built for; otherwise the building of its node's floor is used.
-    public var building: String?
+    public let building: String?
     /// Set by IOPE-1, because the search reads no room table.
-    public var isPrivateRoom: Bool
+    public let isPrivateRoom: Bool
 
     public init(node: Int, isPrivateRoom: Bool = false) {
         place = .nodes(starts: [node], goals: [node])
@@ -36,8 +36,8 @@ public struct Endpoint: Sendable, Hashable {
 
 /// The trip's hard constraints. Sets become sorted arrays here, so no path depends on per-process hash order.
 public struct Constraints: Sendable, Hashable {
-    public var stepFree: Bool
-    public var minWidthM: Double?
+    public let stepFree: Bool
+    public let minWidthM: Double?
     public let excludedEdges: [Int]
     public let excludedVerticalLinks: [String]
 
@@ -71,7 +71,8 @@ public struct AlternativeRequest: Sendable, Hashable {
     }
 }
 
-public struct Path: Sendable, Hashable {
+/// Named apart from SwiftUI's `Path`; the module's own name cannot qualify it, because the module is RouteFinder.
+public struct RoutePath: Sendable, Hashable {
     public struct HalfEdge: Sendable, Hashable {
         public let edgeID: Int
         /// 0 for a whole edge; 1, 2, … from the from_node end of a split one.
@@ -85,15 +86,15 @@ public struct Path: Sendable, Hashable {
     public let nodeIDs: [Int]
     /// At standard costs, whatever profile found the path.
     public let costMS: Int
-    public internal(set) var labels: [String]
+    public internal(set) var labels: [SearchLabel]
     public let pathID: String
 }
 
 public struct Alternatives: Sendable, Hashable {
     /// New paths in search order.
-    public let paths: [Path]
+    public let paths: [RoutePath]
     /// Labels of searches that found the baseline itself.
-    public let baselineLabels: [String]
+    public let baselineLabels: [SearchLabel]
 }
 
 public enum Relaxation: Sendable, Hashable {
@@ -101,7 +102,7 @@ public enum Relaxation: Sendable, Hashable {
 }
 
 public enum Outcome: Sendable, Hashable {
-    case path(Path)
+    case path(RoutePath)
     case destinationReached
     case samePlace
     case privateAccessOnly
@@ -113,12 +114,13 @@ public enum Outcome: Sendable, Hashable {
 }
 
 /// IOPE-2's search layer: arrays in, paths out. The Route Finder operations of the same names (proposal 4.6.2) call
-/// these and pass the resulting paths through IOPE-3.
-public struct RouteFinder: Sendable {
+/// these and pass the resulting paths through IOPE-3. Not named RouteFinder, because a type sharing the module's name
+/// makes `RouteFinder.RoutePath` unreachable from files that also import SwiftUI.
+public struct RouteSearch: Sendable {
     let index: RouteIndex
 
-    public static func build(_ graph: MapGraph) -> Result<RouteFinder, RouteIndexError> {
-        RouteIndex.build(graph).map(RouteFinder.init)
+    public static func build(_ graph: MapGraph) -> Result<RouteSearch, RouteIndexError> {
+        RouteIndex.build(graph).map(RouteSearch.init)
     }
 
     /// Every entrance and connector end on the building's side; exit-only entrances cannot be goals, because a user
@@ -140,15 +142,18 @@ public struct RouteFinder: Sendable {
     }
 
     /// Keeps the profile of the option the user picked, falling back to `standard` when it cannot succeed from the
-    /// new origin.
+    /// new origin. Every `same_place` case is an arrival here: already at a goal, or already inside the destination
+    /// building.
     public func reroute(from origin: Endpoint, to destination: Endpoint, constraints: Constraints,
-                        pickedLabels: [String]) -> Outcome {
+                        pickedLabels: [SearchLabel]) -> Outcome {
         switch resolve(origin, destination, constraints) {
+        case .outcome(.samePlace): return .destinationReached
         case .outcome(let outcome): return outcome
         case .trip(let trip, let context):
-            if reachesGoal(trip, Filter(constraints)) { return .destinationReached }
-            let label = Self.targetedLabels.first(where: pickedLabels.contains)
-            return route(trip, context, constraints, profile: label.flatMap { targetedProfile($0, context) } ?? .standard)
+            if reachesGoal(trip) { return .destinationReached }
+            let label = SearchLabel.targeted.first(where: pickedLabels.contains) ?? .standard
+            return route(trip, context, constraints, profile: CostProfile(
+                label, originBuilding: context.originBuilding, destinationBuilding: context.destinationBuilding))
         }
     }
 
@@ -157,15 +162,15 @@ public struct RouteFinder: Sendable {
     }
 
     /// At most 6 searches, one after another in a fixed order, so a phone and CI always produce the same alternatives.
+    /// A request the baseline could not route has no alternatives either.
     public func alternativeRoutes(from origin: Endpoint, to destination: Endpoint, constraints: Constraints,
-                                  baseline: Path, request: AlternativeRequest) -> Alternatives {
-        guard case .trip(let trip, let context) = resolve(origin, destination, constraints), !context.samePlace else {
+                                  baseline: RoutePath, request: AlternativeRequest) -> Alternatives {
+        guard case .trip(let trip, let context) = resolve(origin, destination, constraints) else {
             return Alternatives(paths: [], baselineLabels: [])
         }
-        let filter = Filter(constraints)
-        var paths: [Path] = [], baselineLabels: [String] = []
+        var paths: [RoutePath] = [], baselineLabels: [SearchLabel] = []
         // A repeat is dropped but keeps its label on the path it repeats.
-        func keep(_ path: Path) -> Bool {
+        func keep(_ path: RoutePath) -> Bool {
             if path.pathID == baseline.pathID {
                 baselineLabels += path.labels
             } else if let earlier = paths.firstIndex(where: { $0.pathID == path.pathID }) {
@@ -178,76 +183,55 @@ public struct RouteFinder: Sendable {
         }
 
         let requested = [request.allIndoor && !context.floorless, request.mostlyOutdoor, request.excludeStairs]
-        for (label, wanted) in zip(Self.targetedLabels, requested) where wanted {
-            if let profile = targetedProfile(label, context), let halves = search(trip, filter, profile) {
-                _ = keep(makePath(trip, halves, label: label))
-            }
+        for (label, wanted) in zip(SearchLabel.targeted, requested) where wanted {
+            let profile = CostProfile(label, originBuilding: context.originBuilding,
+                                      destinationBuilding: context.destinationBuilding)
+            if let halves = search(trip, trip.filter, profile) { _ = keep(makePath(trip, halves, label: label)) }
         }
 
         var uses = [Int](repeating: 0, count: index.edges.count)
         func count(_ edges: some Sequence<Int>) { Set(edges).forEach { uses[$0] += 1 } }
         count(baseline.halfEdges.compactMap { index.edgeOf[$0.edgeID] })
         for round in stride(from: 1, through: request.penaltyRounds, by: 1) {
-            let penalty = uses.map { CostProfile.penaltyThousandths[min($0, 3)] }
-            guard let profile = CostProfile(label: "penalty-\(round)", penalty: penalty),
-                  let halves = search(trip, filter, profile) else { break }
-            // A repeat adds no penalty, so the next round would only find the same path again.
-            guard keep(makePath(trip, halves, label: profile.label)) else { break }
+            let profile = CostProfile(label: .penalty(round),
+                                      penalty: uses.map { CostProfile.penaltyThousandths[min($0, 3)] })
+            // Penalties never remove an edge, so a round finds a path whenever the baseline exists.
+            guard let halves = search(trip, trip.filter, profile),
+                  // A repeat adds no penalty, so the next round would only find the same path again.
+                  keep(makePath(trip, halves, label: profile.label)) else { break }
             count(halves.map(\.edge))
         }
         return Alternatives(paths: paths, baselineLabels: baselineLabels)
     }
 
-    static let targetedLabels = ["all-indoor", "mostly-outdoor", "exclude-stairs"]
-
-    func targetedProfile(_ label: String, _ context: Context) -> CostProfile? {
-        switch label {
-        case "all-indoor": CostProfile(label: label, excludedKinds: [.outdoor, .entranceLink])
-        case "mostly-outdoor":
-            CostProfile(label: label, endpointBuildings: Set([context.originBuilding, context.destinationBuilding]
-                .compactMap { $0 }), surcharge: [.connector: 60000])
-        case "exclude-stairs": CostProfile(label: label, excludedKinds: [.stair])
-        default: nil
-        }
-    }
-
-    /// The part check answers most failures without searching; the rest are diagnosed by re-running with
-    /// constraints, then exclusions, dropped.
+    /// The component check answers most failures without searching; the rest are diagnosed by re-running with
+    /// constraints, then exclusions, relaxed.
     func route(_ trip: Trip, _ context: Context, _ constraints: Constraints, profile: CostProfile) -> Outcome {
-        if context.samePlace || context.destinationBuildingFor.map({ $0 == context.originBuilding }) == true {
-            return .samePlace
-        }
-        let goalParts = Set(trip.goals.map(trip.part))
-        guard trip.starts.contains(where: { goalParts.contains(trip.part($0)) }) else {
+        let goalComponents = Set(trip.goals.map(trip.component))
+        guard trip.starts.contains(where: { goalComponents.contains(trip.component($0)) }) else {
             return context.isPrivateRoom ? .privateAccessOnly : .noRoute
         }
-        let filter = Filter(constraints)
-        if let halves = search(trip, filter, profile) { return .path(makePath(trip, halves, label: profile.label)) }
-        if profile.label != CostProfile.standard.label, let halves = search(trip, filter, .standard) {
-            return .path(makePath(trip, halves, label: CostProfile.standard.label))
+        if let halves = search(trip, trip.filter, profile) { return .path(makePath(trip, halves, label: profile.label)) }
+        if profile.label != .standard, let halves = search(trip, trip.filter, .standard) {
+            return .path(makePath(trip, halves, label: .standard))
         }
-        func finds(_ stepFree: Bool, _ minWidthM: Double?, exclusions: Bool) -> Bool {
-            search(trip, Filter(stepFree: stepFree, minWidthM: minWidthM, exclusions: exclusions), .standard) != nil
-        }
-        if constraints.isConstrained, finds(false, nil, exclusions: true) {
-            guard constraints.stepFree, let width = constraints.minWidthM else {
+        func finds(_ filter: Filter) -> Bool { search(trip, filter, .standard) != nil }
+        if constraints.isConstrained, finds(trip.filter.relaxing(stepFree: true, minWidth: true)) {
+            guard constraints.stepFree, constraints.minWidthM != nil else {
                 return .noRouteUnderConstraints([constraints.stepFree ? .stepFree : .minWidth])
             }
-            let single = [finds(false, width, exclusions: true) ? Relaxation.stepFree : nil,
-                          finds(true, nil, exclusions: true) ? .minWidth : nil].compactMap { $0 }
+            let single = [finds(trip.filter.relaxing(stepFree: true)) ? Relaxation.stepFree : nil,
+                          finds(trip.filter.relaxing(minWidth: true)) ? .minWidth : nil].compactMap { $0 }
             return .noRouteUnderConstraints(single.isEmpty ? [.both] : single)
         }
         // Exclusions are physical facts: a route through one is used only for this diagnosis, never offered.
-        return constraints.hasExclusions && finds(false, nil, exclusions: false) ? .blockedByExclusions : .noRoute
+        return constraints.hasExclusions && finds(trip.filter.relaxing(stepFree: true, minWidth: true, exclusions: true))
+            ? .blockedByExclusions : .noRoute
     }
 
     struct Context {
-        /// A start is a goal, or two temporary points are within 1 cm.
-        let samePlace: Bool
         let originBuilding: String?
         let destinationBuilding: String?
-        /// Only a building endpoint was built for a building; only then is an origin inside it `same_place`.
-        let destinationBuildingFor: String?
         let isPrivateRoom: Bool
         /// A GPS fix or dropped pin, where all-indoor can never succeed.
         let floorless: Bool
@@ -258,68 +242,108 @@ public struct RouteFinder: Sendable {
         case outcome(Outcome)
     }
 
-    func resolve(_ origin: Endpoint, _ destination: Endpoint, _ constraints: Constraints) -> Resolved {
-        // Empty when nothing is excluded, so an ordinary request never walks every edge.
-        var blocked = [Bool](repeating: false, count: constraints.hasExclusions ? index.edges.count : 0)
-        for edgeID in constraints.excludedEdges { index.edgeOf[edgeID].map { blocked[$0] = true } }
-        let excludedLandings = Set(constraints.excludedVerticalLinks.flatMap { index.landings[$0] ?? [] })
-        for (position, edge) in index.edges.enumerated()
-        where !excludedLandings.isEmpty && (excludedLandings.contains(edge.from) || excludedLandings.contains(edge.to)) {
-            blocked[position] = true
-        }
+    /// Where an endpoint is before temporary slots are numbered: map slots, or a snapped point.
+    enum Location {
+        case slots([Int])
+        case snap(Snap)
+    }
 
-        // A fix snaps once, under the trip's constraints; only when nothing passes does it snap ignoring them, so the
-        // diagnosis can still name the cause.
-        var snaps: [Snap] = []
-        func slots(_ endpoint: Endpoint, starts: Bool) -> [Int]? {
-            switch endpoint.place {
-            case .nodes(let startIDs, let goalIDs):
-                let slots = (starts ? startIDs : goalIDs).compactMap { index.slotOf[$0] }
-                return slots.isEmpty || slots.count < (starts ? startIDs : goalIDs).count ? nil : slots
-            case .point(let x, let y):
-                let walkable = { (position: Int) in
-                    let edge = index.edges[position]
-                    return (!constraints.stepFree || edge.stepFree) && !(blocked.isEmpty ? false : blocked[position])
-                        && !(constraints.minWidthM.map { limit in edge.minClearWidthM.map { $0 < limit } ?? false } ?? false)
-                }
-                guard let found = snap(index, x: x, y: y, walkable: walkable) ?? snap(index, x: x, y: y, walkable: { _ in true })
-                else { return nil }
-                let edge = index.edges[found.edge]
-                let (px, py) = (millimetres(found.x), millimetres(found.y))
-                if let end = [edge.from, edge.to].first(where: {
-                    squaredDistance(px, py, index.xMM[$0], index.yMM[$0]) <= 100
-                }) { return [end] }
-                snaps.append(found)
-                return [index.count + snaps.count - 1]
-            }
-        }
-        guard let starts = slots(origin, starts: true), let goals = slots(destination, starts: false) else {
+    /// Turns a request into slots and rules, and settles every answer that needs no search: `unresolved_endpoint` and
+    /// all three `same_place` cases.
+    func resolve(_ origin: Endpoint, _ destination: Endpoint, _ constraints: Constraints) -> Resolved {
+        let excluded = exclusionMask(constraints)
+        let snapFilter = Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM, blocked: excluded)
+        guard let originAt = locate(origin, starts: true, snapFilter),
+              let destinationAt = locate(destination, starts: false, snapFilter) else {
             return .outcome(.unresolvedEndpoint)
         }
-        // Settled after the reroute's arrival check, so a new origin that is itself a goal is `destination_reached`.
-        let samePlace = starts.contains(where: goals.contains)
-            || snaps.count == 2 && squaredDistance(millimetres(snaps[0].x), millimetres(snaps[0].y),
-                                                   millimetres(snaps[1].x), millimetres(snaps[1].y)) <= 100
-
-        // A user standing on an excluded landing can still step off it into the corridor.
-        for (position, edge) in index.edges.enumerated()
-        where !blocked.isEmpty && edge.kind == .transition && starts.contains(edge.to) {
-            blocked[position] = false
+        // Temporary nodes are numbered in creation order, origin first (4.8.15).
+        let snaps = [originAt, destinationAt].compactMap { if case .snap(let snap) = $0 { snap } else { nil } }
+        var nextTemporary = index.count
+        func slots(_ location: Location) -> [Int] {
+            switch location {
+            case .slots(let slots): return slots
+            case .snap:
+                defer { nextTemporary += 1 }
+                return [nextTemporary]
+            }
         }
+        let (starts, goals) = (slots(originAt), slots(destinationAt))
+
         func building(_ endpoint: Endpoint, _ slots: [Int]) -> String? {
             endpoint.building ?? slots.first.flatMap { $0 < index.count ? index.building[$0] : nil }
         }
+        let originBuilding = building(origin, starts)
+        let pointsCoincide = snaps.count == 2 && squaredDistance(millimetres(snaps[0].x), millimetres(snaps[0].y),
+                                                                 millimetres(snaps[1].x), millimetres(snaps[1].y)) <= 100
+        // Only a building endpoint was built for a building; only then is an origin inside it already there.
+        if starts.contains(where: goals.contains) || pointsCoincide
+            || destination.building != nil && originBuilding == destination.building {
+            return .outcome(.samePlace)
+        }
+
         func floorless(_ slots: [Int]) -> Bool { slots.allSatisfy { $0 >= index.count || index.floorID[$0] == nil } }
         return .trip(
-            Trip(index: index, overlay: makeOverlay(index, snaps), starts: starts, goals: goals, blocked: blocked),
-            Context(samePlace: samePlace, originBuilding: building(origin, starts),
-                    destinationBuilding: building(destination, goals), destinationBuildingFor: destination.building,
+            Trip(index: index, overlay: makeOverlay(index, snaps), starts: starts, goals: goals,
+                 filter: Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM,
+                                blocked: steppingOff(excluded, from: starts))),
+            Context(originBuilding: originBuilding, destinationBuilding: building(destination, goals),
                     isPrivateRoom: origin.isPrivateRoom || destination.isPrivateRoom,
                     floorless: floorless(starts) || floorless(goals)))
     }
 
-    func makePath(_ trip: Trip, _ halves: [Half], label: String) -> Path {
-        let steps = halves.map { Path.HalfEdge(edgeID: index.edges[$0.edge].edgeID, part: $0.part, forward: $0.forward) }
+    /// Excluded edges and every edge touching a landing of an excluded vertical link. Empty when nothing is excluded,
+    /// so an ordinary request never walks every edge.
+    func exclusionMask(_ constraints: Constraints) -> [Bool] {
+        guard constraints.hasExclusions else { return [] }
+        var blocked = [Bool](repeating: false, count: index.edges.count)
+        for edgeID in constraints.excludedEdges { index.edgeOf[edgeID].map { blocked[$0] = true } }
+        let landings = Set(constraints.excludedVerticalLinks.flatMap { index.landings[$0] ?? [] })
+        if !landings.isEmpty {
+            for (position, edge) in index.edges.enumerated() where landings.contains(edge.from) || landings.contains(edge.to) {
+                blocked[position] = true
+            }
+        }
+        return blocked
+    }
+
+    /// A user standing on an excluded landing can still step off it into the corridor. Landings only: a building
+    /// origin's starts include its doors, and an excluded door must stay excluded.
+    func steppingOff(_ excluded: [Bool], from starts: [Int]) -> [Bool] {
+        guard !excluded.isEmpty else { return [] }
+        var blocked = excluded
+        for start in starts where start < index.count && index.kind[start] == .vertical {
+            for half in index.outgoing(start) where index.edges[half.edge].kind == .transition {
+                blocked[half.edge] = false
+            }
+        }
+        return blocked
+    }
+
+    /// A fix snaps under the trip's constraints; only when nothing passes does it snap ignoring them, so the diagnosis
+    /// can still name the cause. A snap within 1 cm of an end node uses that node.
+    func locate(_ endpoint: Endpoint, starts: Bool, _ filter: Filter) -> Location? {
+        switch endpoint.place {
+        case .nodes(let startIDs, let goalIDs):
+            let ids = starts ? startIDs : goalIDs
+            let slots = ids.compactMap { index.slotOf[$0] }
+            return slots.isEmpty || slots.count < ids.count ? nil : .slots(slots)
+        case .point(let x, let y):
+            guard let found = snap(index, x: x, y: y, walkable: { filter.passes(index.edges[$0], at: $0) })
+                ?? snap(index, x: x, y: y, walkable: { _ in true }) else { return nil }
+            let edge = index.edges[found.edge]
+            let (px, py) = (millimetres(found.x), millimetres(found.y))
+            return [edge.from, edge.to].first { squaredDistance(px, py, index.xMM[$0], index.yMM[$0]) <= 100 }
+                .map { .slots([$0]) } ?? .snap(found)
+        }
+    }
+
+    /// `resolve` has already answered `same_place`, so a found path always has at least one half-edge.
+    func makePath(_ trip: Trip, _ halves: [Half], label: SearchLabel) -> RoutePath {
+        precondition(!halves.isEmpty, "an empty path means a start is a goal, which resolve answers as same_place")
+        let steps = halves.map {
+            RoutePath.HalfEdge(edgeID: index.edges[$0.edge].edgeID, part: $0.part, forward: $0.forward)
+        }
         let slots = [halves[0].from] + halves.map(\.to)
         func temporary(_ slot: Int) -> [String] {
             guard slot >= index.count else { return [] }
@@ -329,13 +353,7 @@ public struct RouteFinder: Sendable {
         let lines = [index.checksum] + temporary(slots[0])
             + steps.map { "\($0.edgeID) \($0.part) \($0.forward ? "f" : "b")" } + temporary(slots[slots.count - 1])
         let digest = SHA256.hash(data: Array(lines.map { $0 + "\n" }.joined().utf8))
-        return Path(halfEdges: steps, nodeIDs: slots.map(trip.nodeID), costMS: halves.map(\.cost).reduce(0, +),
-                    labels: [label], pathID: digest.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined())
-    }
-}
-
-extension Filter {
-    init(_ constraints: Constraints) {
-        self.init(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM, exclusions: true)
+        return RoutePath(halfEdges: steps, nodeIDs: slots.map(trip.nodeID), costMS: halves.map(\.cost).reduce(0, +),
+                         labels: [label], pathID: hexDigits(digest))
     }
 }

@@ -49,15 +49,34 @@ func standardCost(_ kind: Edge.Kind, _ transitionType: Edge.TransitionType?, len
     }
 }
 
+/// Which search found a path. `description` is the label proposal 4.4.2 stores: standard, all-indoor, …, penalty-k.
+public enum SearchLabel: Sendable, Hashable, CustomStringConvertible {
+    case standard, allIndoor, mostlyOutdoor, excludeStairs
+    case penalty(Int)
+
+    /// The targeted searches, in the fixed order RANK-2's alternatives run them.
+    static let targeted: [SearchLabel] = [.allIndoor, .mostlyOutdoor, .excludeStairs]
+
+    public var description: String {
+        switch self {
+        case .standard: "standard"
+        case .allIndoor: "all-indoor"
+        case .mostlyOutdoor: "mostly-outdoor"
+        case .excludeStairs: "exclude-stairs"
+        case .penalty(let round): "penalty-\(round)"
+        }
+    }
+}
+
 /// Changes costs for one search without touching the index, and can only raise them, so the heuristic stays a
 /// lower bound under every profile.
 struct CostProfile: Sendable {
     static let excludableKinds: Set<Edge.Kind> = [.outdoor, .entranceLink, .stair]
     static let scaledKinds: Set<Edge.Kind> = [.corridor, .lobby, .ramp, .stair, .elevator]
     static let penaltyThousandths = [1000, 1500, 2250, 3375]
-    static let standard = CostProfile(label: "standard")!
+    static let standard = CostProfile(label: .standard)
 
-    let label: String
+    let label: SearchLabel
     /// Thousandths per edge position; empty means no penalties.
     let penalty: [Int]
     let excludedKinds: Set<Edge.Kind>
@@ -65,11 +84,10 @@ struct CostProfile: Sendable {
     let endpointBuildings: Set<String>?
     let surcharge: [Edge.TransitionType: Int]
 
-    /// Refuses excluding spurs or transitions, which would silently make every room unreachable.
-    init?(label: String, penalty: [Int] = [], excludedKinds: Set<Edge.Kind> = [], endpointBuildings: Set<String>? = nil,
-          surcharge: [Edge.TransitionType: Int] = [:]) {
-        guard excludedKinds.isSubset(of: Self.excludableKinds), surcharge.values.allSatisfy({ $0 >= 0 }),
-              penalty.allSatisfy({ $0 >= 1000 }) else { return nil }
+    init(label: SearchLabel, penalty: [Int] = [], excludedKinds: Set<Edge.Kind> = [],
+         endpointBuildings: Set<String>? = nil, surcharge: [Edge.TransitionType: Int] = [:]) {
+        precondition(excludedKinds.isSubset(of: Self.excludableKinds),
+                     "excluding spurs or transitions would silently make every room unreachable")
         self.label = label
         self.penalty = penalty
         self.excludedKinds = excludedKinds
@@ -77,7 +95,21 @@ struct CostProfile: Sendable {
         self.surcharge = surcharge
     }
 
-    var isStandard: Bool { penalty.isEmpty && endpointBuildings == nil && surcharge.isEmpty }
+    /// The profile a label names. Penalty rounds need the earlier routes, so they are built in alternativeRoutes, and
+    /// a penalty label picked for a reroute means standard costs.
+    init(_ label: SearchLabel, originBuilding: String?, destinationBuilding: String?) {
+        switch label {
+        case .allIndoor: self.init(label: label, excludedKinds: [.outdoor, .entranceLink])
+        case .mostlyOutdoor:
+            self.init(label: label, endpointBuildings: Set([originBuilding, destinationBuilding].compactMap { $0 }),
+                      surcharge: [.connector: 60000])
+        case .excludeStairs: self.init(label: label, excludedKinds: [.stair])
+        case .standard, .penalty: self = .standard
+        }
+    }
+
+    /// True also for profiles that only exclude kinds, such as all-indoor: their costs are the standard ones.
+    var keepsStandardCosts: Bool { penalty.isEmpty && endpointBuildings == nil && surcharge.isEmpty }
 
     /// Both factors are whole thousandths and the product is rounded up once.
     func cost(_ half: Half, _ edge: EdgeFacts) -> Int {
