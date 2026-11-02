@@ -77,7 +77,7 @@ From then on the reviewed GeoPackage is the source of truth, never regenerated b
 
 The team walks every path in the 150 m area, so `step_free` and `covered` are surveyed values, not desk guesses. `OUTDOOR.gpkg` is a binary file that branches cannot merge, so it has **one editor**, the Map lead. Others bring field notes from their walks.
 
-1. **Paths.** Delete paths nobody walks, and add missing links, especially road crossings, which OSM often leaves out between sidewalks. Join or delete every fragment. Fill `covered` and `step_free` on every segment, splitting a line wherever either value changes, the same barrier convention as indoors (D4). **Outdoors, lines join only where both have a vertex.** OSM ways already share nodes, and QGIS topological editing inserts the vertex on a snapped T-join. The one underpass simply has no vertex where the sidewalk passes over it (5.3).
+1. **Paths.** Delete paths nobody walks, and add missing links, especially road crossings, which OSM often leaves out between sidewalks. Join or delete every fragment. Fill `covered` and `step_free` on every segment, splitting a line wherever either value changes, the same barrier convention as indoors (D4). **Outdoors, lines join only where both have a vertex.** OSM ways already share nodes, and QGIS topological editing inserts the vertex on a snapped T-join. The 150 m area has no underpass or bridge; if one is traced later, it simply has no vertex where the other line passes over it (5.3).
 2. **Entrance lines.** Each traced entrance gets at least one ordinary `outdoor` line that **ends on the entrance point**, snapped to it, and runs to the landing outside the door.
    - Everything beyond is ordinary outdoor lines: steps, a ramp, a covered walkway, each with its own `step_free` and `covered`. A door with steps ahead and a ramp to the side gets two lines ending on the door.
    - Only line ends may meet at a door: no line may pass through the entrance point with a vertex there.
@@ -107,7 +107,7 @@ The team walks every path in the 150 m area, so `step_free` and `covered` are su
 | **R22** | A traced entrance with no outdoor line ending on it |
 | **R23** | A building with a floor file has no footprint, or more than one; a footprint is invalid or has holes; an entrance lies more than 3 m (proposed) from the **outline** (polygon boundary) of its own building, looked up by code. Footprints for buildings with no floor file are ignored until CX-A2 |
 
-**Warnings outdoors.** `W-snap` and `W-vertex` run on the outdoor lines as on any floor, and `W-barrier` doesn't apply, since any outdoor flight of steps over 2 m would trigger it. `W-cross` keeps its test but not its join: outdoors a vertex-free crossing is left unjoined, because it is usually a grade separation (the underpass warns every build, which is expected). Three warnings are new:
+**Warnings outdoors.** `W-snap` and `W-vertex` run on the outdoor lines as on any floor, and `W-barrier` doesn't apply, since any outdoor flight of steps over 2 m would trigger it. `W-cross` keeps its test but not its join: outdoors a vertex-free crossing is left unjoined, because it is usually a grade separation. The real package has none, so a `W-cross` there means a missed join. Three warnings are new:
 - **W-unjoined:** a vertex of one outdoor line lies on another line that has no vertex there, typically a T-join snapped without topological editing. Outdoors that does not join, so without the warning it would be a silent dead end.
 - **W-overlap:** two outdoor lines share a stretch longer than 1 m, measured within 1 cm (the larger of `a.intersection(b.buffer(MERGE)).length` and the reverse). A sidewalk overlapping a crossing is a typical OSM duplicate, and R14 only catches duplicates with identical shapes.
 - **W-inside:** an outdoor line runs into the part of a footprint more than 2 m from its outline. A warning only, because arcades and building passages are legitimate and the on-foot review catches the rest.
@@ -119,7 +119,7 @@ The team walks every path in the 150 m area, so `step_free` and `covered` are su
 ### 5.3 `graph.py`
 
 **Outdoor lines.** They go through `floor_graph()` with a pseudo-floor `{floor_id: None, level: None}` that never reaches the floors table:
-- **Joins only at shared vertices.** Indoors, `touch_offsets` joins lines that cross and lines where a vertex of one lies on the other. Outdoors it joins only where both lines have a vertex within MERGE, and never at a vertex-free crossing. So the sidewalk passes over the underpass, which has no vertex there, and needs no `layer` column. Floor files are unchanged.
+- **Joins only at shared vertices.** Indoors, `touch_offsets` joins lines that cross and lines where a vertex of one lies on the other. Outdoors it joins only where both lines have a vertex within MERGE, and never at a vertex-free crossing. So a sidewalk passes over an underpass that has no vertex there, with no `layer` column. The real package has no underpass; only the test world has one. Floor files are unchanged.
 - Clustering, bends kept as shape points and bearings all carry over. Every outdoor node is a `junction` (no points attach outdoors), with NULL floor and level.
 - `traced_edge` gives `covered = 0` unless the value is `yes` for outdoor kinds, so a missing value can never make a sidewalk count as covered. The default of covered for indoor kinds is unchanged.
 
@@ -209,7 +209,7 @@ Decided Oct 30, revised Nov 2:
 5. **`entrances.step_free` means the door alone.** A non-step-free approach is recorded on the outdoor lines leading to the door, where routing reads it.
 6. **ODbL.** The repo will be public, so the share-alike licence applies to the OSM-derived data. CX-1 adds the licence note in `map/plans/osm/LICENSE.md` and the attribution string in the manifest. Showing that string wherever the app displays outdoor map data is an app requirement, handed to NAV-3; this plan doesn't design it. Whether the university floorplans' terms allow a public repo is a separate question for course staff.
 7. **CI cost: measure first.** Oracle pairs are limited only if the measured CI time calls for it (7).
-8. **One underpass, no bridges: shared-vertex joins outdoors (revised Nov 2).** No `layer` column; a crossing without a shared vertex is a grade separation and warns (5.3).
+8. **No underpasses or bridges in the 150 m area: shared-vertex joins outdoors (revised Nov 2).** No `layer` column; a crossing without a shared vertex is a grade separation and warns (5.3). Only the test world has an underpass.
 9. **Outdoor rules only when `OUTDOOR.gpkg` exists,** with a real-package test asserting outdoor edges exist, and the file kept on the CX-1 branch until it builds cleanly.
 10. **Entrances join by position (revised Nov 2).** Outdoor lines end on the entrance point and the build merges and tags them; R20 catches a missed snap with its gap. The one diagnosis given up against `entrance_id` stubs: an entrance moved more than 1 m after outdoor tracing is reported by R22, but its orphaned line isn't named.
 
