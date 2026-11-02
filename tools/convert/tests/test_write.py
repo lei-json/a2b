@@ -21,6 +21,7 @@ MANIFEST_FORMAT = {
     "node_count": r"\d+",
     "edge_count": r"\d+",
     "room_count": r"\d+",
+    "attribution": r"© OpenStreetMap contributors, ODbL — openstreetmap\.org/copyright",
     "checksum": r"[0-9a-f]{64}",
 }
 

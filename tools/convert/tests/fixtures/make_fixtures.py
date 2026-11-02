@@ -1,7 +1,8 @@
 """Small synthetic floor files, CSVs and rasters, so no test depends on the real tracing.
 
 Features are written in local metres from ORIGIN (North Campus, UTM 17N). A world maps a floor-file stem
-('DOW_2') to its feature specs; building and floor_label default to the file's own."""
+('DOW_2') to its feature specs; building and floor_label default to the file's own. The key "OUTDOOR" holds
+OUTDOOR.gpkg's lines and footprints instead (CX-1)."""
 import csv
 import sqlite3
 from pathlib import Path
@@ -49,6 +50,16 @@ def vert(x, y, vid, kind, **attrs):
     return "vertical", f"POINT ({xy(x, y)})", {"vlink_id": vid, "kind": kind, "access": "public", "no_reentry": "no"} | attrs
 
 
+def path(*pts, **attrs):
+    """An outdoor line; uncovered and step-free unless given."""
+    return "hallways", f"LINESTRING ({', '.join(xy(*p) for p in pts)})", {"access": "public", "kind": "outdoor", "covered": "no", "step_free": "yes"} | attrs
+
+
+def footprint(code, *pts, holes=()):
+    rings = ", ".join(f"({', '.join(xy(*p) for p in (*ring, ring[0]))})" for ring in (pts, *holes))
+    return "footprints", f"POLYGON ({rings})", {"building_code": code}
+
+
 def raw(layer, wkt, **attrs):
     """A feature with literal (absolute) WKT, for geometry-type tests."""
     return layer, wkt, ({"access": "public", "kind": "corridor", "step_free": "yes"} if layer == "hallways" else {}) | attrs
@@ -63,9 +74,44 @@ def clean() -> dict[str, list]:
     }
 
 
-def write_gpkg(path: Path, building: str, label: str, features, epsg: dict) -> None:
+OUTDOOR_TEMPLATE = {"hallways": TEMPLATE["hallways"], "footprints": (ogr.wkbPolygon, {"building_code": TEXT})}
+
+
+def outdoor() -> dict[str, list]:
+    """CX-1's outdoor world: Dow 2 and GGBL 1 as in clean(), with footprints, three entrances and a path network.
+
+    Footprints: Dow x -5..20.25 (written clockwise, as OSM gives it), GGBL x 20.25..40 (counter-clockwise), y -5..5.
+    Entrances: DOW-E-WEST at (-5, 0); GGBL-E-MAIN at (40, 0) with two lines ending on it, to a landing at (42, 0) with
+    steps beyond it and to a landing at (42, 2) with a step-free path; exit-only GGBL-E-EXIT at (30, -5), whose line
+    T-joins the sidewalk y = -8 at a shared vertex. The path from Dow's landing west is covered. The sidewalk x = 10
+    crosses over an underpass (y = -25, x 0..20) with no shared vertex, so they do not join (the world's one W-cross);
+    its approaches share its two end vertices."""
+    world = clean()
+    world["DOW_2"] = [hall((-5, 0), (10, 0), (20, 0)), room(5, 0, "2150"), conn(20, 0, "DOW2-GGBL1"), entrance(-5, 0, "DOW-E-WEST")]
+    world["GGBL_1"] = [hall((20.5, 0), (30, 0), (40, 0)), hall((30, 0), (30, -5)), room(35, 0, "1571"), conn(20.5, 0, "DOW2-GGBL1"),
+                       entrance(40, 0, "GGBL-E-MAIN"), entrance(30, -5, "GGBL-E-EXIT", exit_only="yes")]
+    world["OUTDOOR"] = [
+        footprint("DOW", (-5, -5), (-5, 5), (20.25, 5), (20.25, -5)),
+        footprint("GGBL", (20.25, -5), (40, -5), (40, 5), (20.25, 5)),
+        path((-20, -8), (10, -8), (30, -8), (50, -8), (60, -8)),     # the sidewalk, with a vertex at each T-join
+        path((-20, -8), (-20, 0)), path((-20, 0), (-8, 0), covered="yes"),
+        path((-5, 0), (-8, 0)),
+        path((40, 0), (42, 0)), path((40, 0), (42, 2)),
+        path((42, 0), (45, 0), step_free="no"), path((45, 0), (60, 0)), path((42, 2), (60, 2)), path((60, -8), (60, 0), (60, 2)),
+        path((30, -5), (30, -8)),
+        path((10, -8), (10, -35)),                                   # passes over the underpass
+        path((0, -25), (20, -25)),                                   # the underpass
+        path((-20, -8), (-20, -25), (0, -25)), path((20, -25), (50, -25), (50, -8)),
+    ]
+    return world
+
+
+ISLAND = path((100, 100), (110, 100))
+
+
+def write_gpkg(path: Path, building: str, label: str, features, epsg: dict, template=TEMPLATE) -> None:
     ds = ogr.GetDriverByName("GPKG").CreateDataSource(str(path))
-    for name, (gtype, fields) in TEMPLATE.items():
+    for name, (gtype, fields) in template.items():
         srs = osr.SpatialReference()
         srs.ImportFromEPSG(epsg.get(name, 32617))
         lyr = ds.CreateLayer(name, srs, gtype)
@@ -75,7 +121,7 @@ def write_gpkg(path: Path, building: str, label: str, features, epsg: dict) -> N
             if layer != name:
                 continue
             feat = ogr.Feature(lyr.GetLayerDefn())
-            for k, v in ({"building": building, "floor_label": label} | attrs).items():
+            for k, v in (({"building": building, "floor_label": label} if "building" in fields else {}) | attrs).items():
                 if v is not None:
                     feat.SetField(k, v)
             if wkt:
@@ -103,13 +149,16 @@ def write_csv(path: Path, rows: list[dict]) -> None:
 def write_root(root: Path, world: dict, *, levels=None, extra_floors=(), drop_floors=(), buildings=None, epsg=None, rotated=()) -> Path:
     for d in ("map/gpkg", "map/plans/warped"):
         (root / d).mkdir(parents=True, exist_ok=True)
+    stems = [s for s in world if s != "OUTDOOR"]
     floors = [{"building": s.split("_")[0], "floor_label": s.split("_")[1], "level": str((levels or {}).get(s, 2)),
-               "floor_height_m": "4.0", "floorplan_file": f"{s}.png", "notes": ""} for s in world if s not in drop_floors]
+               "floor_height_m": "4.0", "floorplan_file": f"{s}.png", "notes": ""} for s in stems if s not in drop_floors]
     write_csv(root / "map/floors.csv", floors + [r | {"floorplan_file": f"{r['building']}_{r['floor_label']}.png", "notes": ""} for r in extra_floors])
     write_csv(root / "map/buildings.csv", [{"building_id": b, "name": n} for b, n in (BUILDINGS if buildings is None else buildings).items()])
-    for stem, features in world.items():
-        write_gpkg(root / f"map/gpkg/{stem}.gpkg", *stem.split("_"), features, (epsg or {}).get(stem, {}))
+    for stem in stems:
+        write_gpkg(root / f"map/gpkg/{stem}.gpkg", *stem.split("_"), world[stem], (epsg or {}).get(stem, {}))
         write_raster(root / f"map/plans/warped/{stem}.tif", stem in rotated)
+    if "OUTDOOR" in world:
+        write_gpkg(root / "map/gpkg/OUTDOOR.gpkg", "OUTDOOR", "OUT", world["OUTDOOR"], (epsg or {}).get("OUTDOOR", {}), OUTDOOR_TEMPLATE)
     return root
 
 

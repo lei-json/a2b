@@ -17,8 +17,13 @@ gdal.UseExceptions()
 EPSG = 32617
 LAYERS = ("hallways", "rooms", "vertical", "connectors", "entrances")
 POINT_LAYERS = LAYERS[1:]
-GEOMETRY = {"hallways": ogr.wkbLineString} | dict.fromkeys(POINT_LAYERS, ogr.wkbPoint)
+GEOMETRY = ({"hallways": ogr.wkbLineString, "footprints": ogr.wkbPolygon}
+            | dict.fromkeys(POINT_LAYERS, ogr.wkbPoint))
 FLOOR_FILE = re.compile(r"([A-Z]+)_([A-Za-z0-9]+)\.gpkg")
+# The outdoor network (CX-1) is one file with a pseudo-floor that never reaches the floors table.
+OUTDOOR_FILE, OUTDOOR_FLOOR = "OUTDOOR.gpkg", ("OUTDOOR", "OUT")
+OUTDOOR_LAYERS = ("hallways", "footprints")
+OUTDOOR_KINDS = ("outdoor", "entrance_link")
 # Access levels from least to most strict: a crossing or stair edge takes the stricter of its two sides.
 ACCESS = ("public", "private", "service")
 VERTICAL_KINDS = ("stair", "elevator", "ramp")
@@ -71,6 +76,8 @@ class Source:
     floors: list[dict]
     buildings: list[dict]
     files: list[FloorFile]
+    # Never in `files`: that keeps OUTDOOR out of building rows, alignment, the floors table and the floor checks.
+    outdoor: FloorFile | None = None
 
 
 def find_root(start: Path) -> Path | None:
@@ -152,23 +159,24 @@ def read_feature(file: str, layer: str, ogr_feature) -> Feature:
     return Feature(file, layer, ogr_feature.GetFID(), attrs, geom, problem)
 
 
-def read_floor_file(path: Path) -> FloorFile:
-    """Read-only: the tool never edits a source file. Only the five required layers are read (vertical_draft is
-    the tracers' scratch layer, D3)."""
+def read_floor_file(path: Path, layers: tuple[str, ...] = LAYERS,
+                    floor: tuple[str, str] | None = None) -> FloorFile:
+    """Read-only: the tool never edits a source file. Only the required layers are read: a floor's five
+    (vertical_draft is the tracers' scratch layer, D3), or OUTDOOR.gpkg's own two with its pseudo-floor."""
     name_parts = FLOOR_FILE.fullmatch(path.name)
+    building, label = floor or (name_parts and name_parts[1], name_parts and name_parts[2])
     try:
         dataset = gdal.OpenEx(str(path), gdal.OF_VECTOR | gdal.OF_READONLY)
     except RuntimeError as error:   # a corrupt or locked file is reported (R1), not a crash
-        return FloorFile(path.name, name_parts and name_parts[1], name_parts and name_parts[2],
-                         dict.fromkeys(LAYERS, []), {}, (), open_error=str(error))
+        return FloorFile(path.name, building, label, dict.fromkeys(layers, []), {}, (), open_error=str(error))
     present = {dataset.GetLayer(i).GetName(): dataset.GetLayer(i) for i in range(dataset.GetLayerCount())}
     return FloorFile(
         name=path.name,
-        building=name_parts and name_parts[1],
-        label=name_parts and name_parts[2],
-        layers={layer: [read_feature(path.name, layer, f) for f in present.get(layer, [])] for layer in LAYERS},
-        epsg={layer: epsg_of(present[layer].GetSpatialRef()) for layer in LAYERS if layer in present},
-        missing=tuple(layer for layer in LAYERS if layer not in present),
+        building=building,
+        label=label,
+        layers={layer: [read_feature(path.name, layer, f) for f in present.get(layer, [])] for layer in layers},
+        epsg={layer: epsg_of(present[layer].GetSpatialRef()) for layer in layers if layer in present},
+        missing=tuple(layer for layer in layers if layer not in present),
     )
 
 
@@ -196,6 +204,8 @@ def raster_path(root: Path, floorplan_file: str) -> Path:
 def load(root: Path) -> Source:
     # _TEMPLATE.gpkg is not a floor; OUTDOOR.gpkg is read from week 4 (CX-1).
     floor_files = sorted(path for path in (root / "map/gpkg").glob("*.gpkg")
-                         if not path.name.startswith("_") and path.name != "OUTDOOR.gpkg")
+                         if not path.name.startswith("_") and path.name != OUTDOOR_FILE)
+    outdoor = root / "map/gpkg" / OUTDOOR_FILE
     return Source(root, read_csv(root / "map/floors.csv"), read_csv(root / "map/buildings.csv"),
-                  [read_floor_file(path) for path in floor_files])
+                  [read_floor_file(path) for path in floor_files],
+                  read_floor_file(outdoor, OUTDOOR_LAYERS, OUTDOOR_FLOOR) if outdoor.is_file() else None)

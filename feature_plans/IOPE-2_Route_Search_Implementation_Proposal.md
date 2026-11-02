@@ -8,7 +8,7 @@ Route search (IOPE-2) is one A\* search over an index built once from the shared
 
 That split is the whole design. The baseline route, reroutes and every RANK-2 alternative are the same search with a different cost profile, so there is one algorithm to test. Hard rules (public space only, step-free, width, exclusions, one-way doors) are filters, so no cost setting can trade them away. Costs are whole milliseconds and ties break on a fixed order, so the same request on the same package always returns the same path.
 
-The current package (Dow 2 and GGBL 1, 436 nodes, 442 edges) is enough to build and test the single-floor router. Vertical travel is tested on a converter-built multi-floor fixture, and outdoor legs on an in-memory graph, until more floors and CX-1 land.
+The current package (Dow 2 and GGBL 1, 434 nodes, 440 edges) is enough to build and test the single-floor router. Vertical travel is tested on a converter-built multi-floor fixture, and outdoor legs on an in-memory graph, until more floors and CX-1 land.
 
 ## What the search reads
 
@@ -97,7 +97,7 @@ The index is a set of flat arrays indexed by a dense position, or *slot* (0 to N
 - **Standard cost per half-edge:** worked out once from the cost table (next section) and stored on the half-edge, so the baseline search does no arithmetic per step beyond an add.
 - **Connected parts:** every node is labelled with the connected part of the public graph it belongs to, ignoring constraints and exclusions. One pass at build time; it answers most failures without searching.
 
-Two kinds of half-edge are left out of the index because no profile or constraint can make them walkable: the backwards half of an `exit_only` transition, and both halves of any edge whose `access` is not `public`. On today's package that is 433 public edges, so 866 half-edges.
+Two kinds of half-edge are left out of the index because no profile or constraint can make them walkable: the backwards half of an `exit_only` transition, and both halves of any edge whose `access` is not `public`. On today's package that is 431 public edges, so 862 half-edges.
 
 Index building fails loudly, rather than routing on a bad map, if any of the four properties above is broken or a reference dangles. Today's map is tiny. After CX-A2 imports every North Campus path, the MVP graph may reach tens of thousands of nodes, and the 50 ms reroute target must be rechecked then.
 
@@ -138,12 +138,12 @@ All arithmetic is integer, with one pinned rounding rule shared by the app and t
 
 1. **Metres to millimetres:** `floor(v × 1000 + 0.5)`, for every length and for every node's x and y. Python's `round()` and Swift's `.rounded()` treat halves differently, so neither is used.
 2. **Straight lines in whole millimetres:** from the millimetre coordinates, the squared distance is an exact integer. Its integer square root is rounded **up** for the stored-length floor below and **down** for the heuristic. No floating-point distance is ever used, so Swift and Python agree to the millimetre.
-3. **No edge shorter than its straight line:** the stored length is the larger of the millimetre length and the rounded-up straight line between its end nodes. This absorbs the 1 mm tolerance, so outdoor edges (which cost exactly the heuristic's speed) can never undercut the estimate. On today's package it raises 116 of the 442 edges by 1 mm: mostly straight pieces, where rounding the end coordinates to whole millimetres can put them a fraction further apart than the rounded length.
+3. **No edge shorter than its straight line:** the stored length is the larger of the millimetre length and the rounded-up straight line between its end nodes. This absorbs the 1 mm tolerance, so outdoor edges (which cost exactly the heuristic's speed) can never undercut the estimate. On today's package it raises 115 of the 440 edges by 1 mm: mostly straight pieces, where rounding the end coordinates to whole millimetres can put them a fraction further apart than the rounded length.
 4. **Walking time:** millimetres × 1000 ÷ the speed in mm/s, **rounded up**.
 
 A stair or elevator edge's length is the horizontal distance between its landings, so hand-worked expected costs must include it. The same function produces the times IOPE-3 shows the user, so the number on screen is the number the search minimised.
 
-Milliseconds rather than deciseconds is deliberate. Corridors are cut at every attach node (258 pieces, about 4.25 m each on today's map), and each piece rounds up separately. In deciseconds that adds about 0.05 s per piece, which would make routes prefer corridors with fewer rooms along them, a tracing artefact. In milliseconds the bias is negligible.
+Milliseconds rather than deciseconds is deliberate. Corridors are cut at every attach node (257 pieces, about 4.24 m each on today's map), and each piece rounds up separately. In deciseconds that adds about 0.05 s per piece, which would make routes prefer corridors with fewer rooms along them, a tracing artefact. In milliseconds the bias is negligible.
 
 A `length_mm` integer column written by the converter would remove the rounding rule from the app entirely. It is a schema change, so it waits for schema version 2, together with dropping `entrance_class`.
 

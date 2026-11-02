@@ -14,9 +14,9 @@ What the real package (Dow 2 + GGBL 1) gives the index:
 
 | | Count | Notes |
 |---|---|---|
-| Nodes | 436 | One slot each, in `node_id` order |
-| Package edges | 442 | 116 raised by 1 mm to their straight line (section 6.4) |
-| Public edges | 433 | 9 private corridor edges left out of the index |
+| Nodes | 434 | One slot each, in `node_id` order |
+| Package edges | 440 | 115 raised by 1 mm to their straight line (section 6.4) |
+| Public edges | 431 | 9 private corridor edges left out of the index |
 | Half-edges | 866 | Two per public edge (none of today's edges is `exit_only`) |
 | All-pairs searches | ~374,000 | Every ordered pair of public nodes, checked against the oracle |
 
@@ -204,7 +204,7 @@ Each entry gives the decision, the reason for it, and the alternative it beat.
 
 **6.4 No edge shorter than its straight line.**
 - The stored length is lifted to the rounded-up chord; the build refuses anything more than 1 mm short.
-- *Why:* outdoor edges cost exactly the heuristic's speed, so a millimetre of rounding could let the estimate overshoot and break A\*'s exactness. Today this raises 116 of 442 edges by 1 mm.
+- *Why:* outdoor edges cost exactly the heuristic's speed, so a millimetre of rounding could let the estimate overshoot and break A\*'s exactness. Today this raises 115 of 440 edges by 1 mm.
 
 **6.5 Profiles can only raise costs, and are built inside the Route Finder.**
 - A profile can penalise edges (×1.5, 2.25, 3.375), exclude `outdoor`, entrance-link or `stair` kinds, scale indoor kinds outside the endpoint buildings by 4, or add a surcharge to a transition type. Excluding spurs or transitions is a precondition failure, since it would silently make every room unreachable.

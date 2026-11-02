@@ -14,8 +14,8 @@ Current output for Dow 2 + GGBL 1:
 
 | | Count | Breakdown |
 |---|---|---|
-| Nodes | 436 | 71 junction, 182 attach, 176 room, 2 connector, 5 entrance |
-| Edges | 442 | 258 corridor, 176 spur, 7 transition, 1 doorway connector |
+| Nodes | 434 | 71 junction, 181 attach, 176 room, 2 connector, 4 entrance |
+| Edges | 440 | 257 corridor, 176 spur, 6 transition, 1 doorway connector |
 | Room rows | 234 | 176 traced rooms plus 58 suite members |
 
 Building takes about 2 seconds. All 107 tests pass.
@@ -215,7 +215,7 @@ These came from building against real data and from three external code reviews.
 ## 9. Likely questions, with answers
 
 **Q: Why a graph, and not routing over the polygons of the floorplan?**
-A: The app needs fast, explainable A\* on a phone, with costs per corridor stretch (steps, widths, doors). A centre-line graph is small (436 nodes for two floors), easy to cost, and its edges map one-to-one onto traced, reviewable features.
+A: The app needs fast, explainable A\* on a phone, with costs per corridor stretch (steps, widths, doors). A centre-line graph is small (434 nodes for two floors), easy to cost, and its edges map one-to-one onto traced, reviewable features.
 
 **Q: What does "attach node" mean, and why not put the room directly on the corridor?**
 A: The attach node is the point on the corridor outside the door; the room node hangs off it on a zero-length spur. The corridor node keeps its corridor meaning, and several points can share it without clashing (decision 6.2).
