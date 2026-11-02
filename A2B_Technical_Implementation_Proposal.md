@@ -1466,7 +1466,7 @@ Because the estimate is a lower bound, A\* returns the cheapest path. Costs are 
 
 #### 4.8.3 Origin and destination resolution (IOPE-1)
 
-1. Normalize the input: lower case; split into words; drop the whole words "room" and "rm" (never letters inside a word, so "storm" is safe); remove dots; then join the words with no spaces. Dashes inside numbers are kept, so 15-71 and 157-1 stay different.
+1. Normalize the input for lookup keys only: lower case; split into words; drop the whole words "room" and "rm" (never letters inside a word, so "storm" is safe); remove dots and hyphens; then join the words with no spaces. Original room numbers and canonical room IDs remain unchanged. If multiple rooms share a normalized lookup key, retain all matching room IDs as candidates.
 2. Try an exact alias match. If it hits one room, return it.
 3. Split the input into a building part and a number part, in either order ("GGBL 1571" or "1571 GGBL"). Match the building part against building name variants and the number against room numbers.
 4. If only a number was typed, return every room with that number across buildings as candidates.

@@ -16,21 +16,65 @@ from .load import EPSG, Source
 SCHEMA = Path(__file__).with_name("schema.sql").read_text()
 SCHEMA_VERSION = 1
 TOOL_VERSION = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]["version"]
-
+ACCEPTED_BUILDING_NAMES = {
+        "DOW": ["DOW", "Dow Building", "Herbert Dow", "Herbert H. Dow", "Herbert H. Dow Building"],
+        "GGBL": ["GGBL", "GGB", "GG", "GG Brown", "G.G. Brown", "GG Brown Lab", "GG Brown Laboratory"],
+    }
 
 def alias_key(alias: str) -> str:
-    # Matches IOPE-1's query normalisation (proposal 4.4.1), so "G.G. Brown 1571" and "ggbrown 1571" meet.
-    return re.sub(r"[\s.\-]", "", unicodedata.normalize("NFKC", alias).lower())
-
+    # Normalize Unicode, remove whole words "room" and "rm", then remove spaces, periods, and hyphens.
+    alias = unicodedata.normalize("NFKC", alias).lower()
+    alias = re.sub(r"\b(room|rm)\b", "", alias)  # Remove whole words "room" and "rm"
+    return re.sub(r"[\s.\-]", "", alias)  # Remove spaces, periods, and hyphens
 
 def alias_rows(rooms: list[dict]) -> list[dict]:
-    """One row per distinct non-empty key per room; duplicates would break the (alias_key, room_id) primary key."""
+    """Generate aliases for rooms, including traced aliases, building-first and room-first orders, and suite members."""
     rows = []
     for room in rooms:
-        keys = dict.fromkeys(alias_key(alias) for alias in (room.get("aliases") or "").split(";"))
-        rows += [{"alias_key": key, "room_id": room["room_id"], "source": "traced"} for key in keys if key]
+        # Collect all aliases for this room
+        alias_set = {}
+        room_id = room["room_id"]
+        building_id = room["building_id"]
+        room_number = room["room_number"]
+
+        # Add traced aliases
+        traced_aliases = (room.get("aliases") or "").split(";")
+        for alias in traced_aliases:
+            normalized = alias_key(alias)
+            if normalized:  # Exclude empty normalized aliases
+                alias_set[normalized] = "traced"
+
+        # Add generated aliases
+        if building_id in ACCEPTED_BUILDING_NAMES:
+            for building_name in ACCEPTED_BUILDING_NAMES[building_id]:
+                # Building-first and room-first aliases
+                for generated_alias in [f"{building_name} {room_number}", f"{room_number} {building_name}"]:
+                    normalized = alias_key(generated_alias)
+                    if normalized and normalized not in alias_set:
+                        alias_set[normalized] = "generated"
+
+        # Add bare room number
+        normalized = alias_key(room_number)
+        if normalized and normalized not in alias_set:
+            alias_set[normalized] = "generated"
+
+        # Create rows for unique aliases
+        rows += [{"alias_key": alias, "room_id": room_id, "source": source} for alias, source in alias_set.items()]
+
     return rows
 
+def building_name_rows(buildings: list[dict]) -> list[dict]:
+    """Generate rows for the building_names table using accepted building aliases for existing buildings."""
+    
+    # Filter accepted names to include only buildings present in the current package
+    existing_building_ids = {building["building_id"] for building in buildings}
+    rows = []
+    for building_id, names in ACCEPTED_BUILDING_NAMES.items():
+        if building_id in existing_building_ids:
+            # Normalize names and remove duplicates
+            keys = dict.fromkeys(alias_key(name) for name in names)
+            rows += [{"name_key": key, "building_id": building_id} for key in keys if key]
+    return rows
 
 def building_rows(src: Source) -> list[dict]:
     """Buildings with a floor file. footprint and destination_node_id wait for CX-1 and CX-A2."""
@@ -72,12 +116,16 @@ def source_commit(root: Path) -> str:
 
 
 def write(path: Path, src: Source, floors: dict, tables: dict, build_number: int) -> None:
-    data = tables | {"buildings": building_rows(src), "building_names": [], "floors": list(floors.values()),
-                     "aliases": alias_rows(tables["rooms"])}
+    buildings = building_rows(src)  # Generate building records
+    data = tables | {
+        "buildings": buildings,
+        "building_names": building_name_rows(buildings),  # Pass building records to building_name_rows
+        "floors": list(floors.values()),
+        "aliases": alias_rows(tables["rooms"]),
+    }
     # Closed even when a check raises: an open handle blocks renaming build.tmp/ on a Windows drive (WSL /mnt/c).
     with closing(sqlite3.connect(path, isolation_level=None)) as con:
         fill(con, path, data, src, build_number)
-
 
 def fill(con: sqlite3.Connection, path: Path, data: dict, src: Source, build_number: int) -> None:
     """Package output steps 2 to 9: schema, one transaction, manifest with checksum, final checks, VACUUM."""
