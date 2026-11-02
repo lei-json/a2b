@@ -1,8 +1,8 @@
 """VCN-3: graph derivation.
 
 Attaches points to hallway lines, splits the lines into edges, clusters piece ends into nodes, gives every point its own
-feature node, adds the doorway crossings, then numbers everything by stable keys (4.5.1) so that neither file order nor
-QGIS feature ids can change the package."""
+feature node, adds the doorway crossings and the outdoor network's entrance links, then numbers everything by stable keys
+(4.5.1) so that neither file order nor QGIS feature ids can change the package."""
 import hashlib
 import math
 from bisect import bisect_left
@@ -17,8 +17,8 @@ from shapely import Point, STRtree
 from shapely.ops import substring
 
 from .geometry import ATTACH, MERGE, hallway_lines, nearest
-from .load import (ACCESS, EPSG, POINT_LAYERS, VERTICAL_KINDS, Feature, FloorFile, Problem, Source, group_by,
-                   suite_members)
+from .load import (ACCESS, EPSG, OUTDOOR_FLOOR, OUTDOOR_KINDS, POINT_LAYERS, VERTICAL_KINDS, Feature, FloorFile,
+                   Problem, Source, group_by, suite_members)
 
 # Piece ends that cluster wider than this (2 cm) are separate points chained together, not one junction (D6, R16).
 CLUSTER_WIDTH_M = 0.02
@@ -30,6 +30,10 @@ CORRIDOR_KINDS = {"corridor", "lobby", "connector"}
 FEATURE_KIND = {"rooms": "room", "connectors": "connector", "entrances": "entrance", "vertical": "vertical"}
 TRACED_KEY = {"rooms": "room_number", "connectors": "connector_id", "entrances": "entrance_id", "vertical": "vlink_id"}
 TO_WGS84 = Transformer.from_crs(f"EPSG:{EPSG}", "EPSG:4326", always_xy=True)
+# OUTDOOR.gpkg goes through floor_graph() on this pseudo-floor; it never reaches the floors table.
+OUTDOOR_ROW = {"floor_id": None, "level": None}
+# An R18 message names at most this many targets, plus a count: an outdoor island can hold hundreds.
+MAX_NAMED = 10
 
 # A node or edge is a dict of its package columns plus build-only keys. Edges and table rows hold node dicts, not ids,
 # until assign_ids() numbers the nodes.
@@ -46,6 +50,7 @@ class LineIndex(NamedTuple):
     tree: STRtree
     coords: list[list[XY]]
     offsets: list[list[float]]      # distance along the line at each vertex
+    shared_only: bool               # outdoors, lines join only at shared vertices
 
 
 class Piece(NamedTuple):
@@ -109,7 +114,7 @@ def index_lines(floor_file: FloorFile) -> LineIndex:
     geoms = np.array([line.geom for line in lines], dtype=object)
     coords = [list(geom.coords) for geom in geoms]
     offsets = [[0.0, *np.cumsum(np.hypot(*np.diff(np.asarray(c), axis=0).T)).tolist()] for c in coords]
-    return LineIndex(lines, geoms, STRtree(geoms), coords, offsets)
+    return LineIndex(lines, geoms, STRtree(geoms), coords, offsets, floor_file.floor == OUTDOOR_FLOOR)
 
 
 def point_at(index: LineIndex, line_no: int, offset: float) -> tuple[XY, bool]:
@@ -152,18 +157,23 @@ def lines_under(index: LineIndex, points_xy: np.ndarray) -> list[tuple[int, int]
 
 def touch_offsets(index: LineIndex) -> list[set[float]]:
     """Where each line meets another, or itself (D4). A junction counts even when only one of the two lines has a
-    vertex there, and where two lines cross with no vertex at all (W-cross): on one floor, crossing corridors meet."""
+    vertex there, and where two lines cross with no vertex at all (W-cross): on one floor, crossing corridors meet.
+    Outdoors, lines join only where both have a vertex (OSM ways share nodes, and QGIS topological editing inserts one
+    on a snapped T-join), so a sidewalk crossing over the underpass, with no shared vertex, does not join it."""
     vertices = shapely.get_coordinates(index.geoms)            # every line's vertices, line by line
     owners = np.repeat(np.arange(len(index.lines)), [len(c) for c in index.coords]).tolist()
     vertex_offsets = [offset for offsets in index.offsets for offset in offsets]
     touches = [set() for _ in index.lines]
     for vertex, line_no in lines_under(index, vertices):
         owner = owners[vertex]
-        if owner != line_no:
-            touches[line_no].add(offset_on(index, line_no, vertices[vertex]))   # its vertex lies on this line
-            touches[owner].add(vertex_offsets[vertex])                          # and so it touches the other line
+        if owner == line_no:
+            continue
+        offset = offset_on(index, line_no, vertices[vertex])
+        if not index.shared_only or offset in index.offsets[line_no]:   # offset_on returns a vertex's own offset
+            touches[line_no].add(offset)                    # its vertex lies on this line
+            touches[owner].add(vertex_offsets[vertex])      # and so it touches the other line
     for first, second in zip(*index.tree.query(index.geoms, predicate="crosses").tolist()):
-        if first < second:
+        if first < second and not index.shared_only:
             for xy in shapely.get_coordinates(index.geoms[first].intersection(index.geoms[second])):
                 touches[first].add(offset_on(index, first, xy))
                 touches[second].add(offset_on(index, second, xy))
@@ -319,7 +329,9 @@ def traced_edge(piece: Piece, start: Node, end: Node) -> Edge:
                 step_free=int(attrs["step_free"] == "yes"), min_clear_width_m=attrs.get("min_clear_width_m"),
                 width_m=attrs.get("width_m") or DEFAULT_WIDTH_M, name=attrs.get("name"),
                 # Only outdoor lines trace `covered`; an indoor line leaves it empty and is covered.
-                covered=0 if attrs.get("covered") == "no" else 1, source_line=piece.line)
+                # Outdoors, a missing value must never make a sidewalk count as covered.
+                covered=int(attrs.get("covered") == "yes" if attrs["kind"] in OUTDOOR_KINDS
+                            else attrs.get("covered") != "no"), source_line=piece.line)
 
 
 def corridor_graph(split: Split, node_of: dict[XY, XY], floor: dict,
@@ -476,6 +488,26 @@ def verticals(src: Source, floors: dict,
     return edges, links, landing_rows
 
 
+def entrance_links(outdoor: FloorGraph, doors: list[tuple[Node, Point]]) -> tuple[list[Node], list[Edge]]:
+    """The cross-file join of the outdoor network, as doorways() is for connectors, pairing by position: an outdoor node
+    on a traced entrance point (`doors`: (entrance node, traced point)) is merged into the entrance node rather than
+    bridged, and its edges become `entrance_link`. VCN-1 guarantees only line ends meet there (R20, R21), so the entrance
+    node stays the outside end of the door and the route reads path -> entrance_link -> entrance -> transition ->
+    attach. Every node left on a public outdoor edge becomes an R18 target, which makes R18's existing checks the CX-1
+    acceptance test: every room reaches the outdoor network and back."""
+    merged = {id(node): door for node in outdoor.nodes for door, traced in doors
+              if traced.distance(Point(node["x"], node["y"])) <= MERGE}
+    swap = lambda node: merged.get(id(node), node)
+    at_door = lambda e: id(e["start"]) in merged or id(e["end"]) in merged
+    edges = [e | {"start": swap(e["start"]), "end": swap(e["end"]), "kind": "entrance_link" if at_door(e) else e["kind"]}
+             for e in outdoor.edges]
+    on_public = {id(end) for e in edges if e["access"] == "public" for end in (e["start"], e["end"])}
+    nodes = [node for node in outdoor.nodes if id(node) not in merged]
+    for node in nodes:
+        node["target"] = "both" if id(node) in on_public else node["target"]
+    return nodes, edges
+
+
 # --- ids, geometry and connectivity -----------------------------------------------------------------------------
 
 def bearing(segments) -> float | None:
@@ -504,7 +536,9 @@ def finish_edge(e: Edge) -> Edge:
 
 
 def node_sort_key(node: Node) -> tuple:
-    return node["file"], node["layer"], node["x"], node["y"], node["kind"], node["key"]
+    # Outdoor nodes (no floor) sort after every floor's, so outdoor edits never shift indoor ids, whatever a future
+    # floor file is called.
+    return node["floor_id"] is None, node["file"], node["layer"], node["x"], node["y"], node["kind"], node["key"]
 
 
 def edge_sort_key(e: Edge) -> tuple:
@@ -569,9 +603,15 @@ def one_way_problems(main: list[Node], public: list[Edge]) -> list[Problem]:
                 or node["target"] == "both" and node["node_id"] not in can_return)]
     if not stranded:
         return []
-    cut = ", ".join(node["ref_id"] for node in stranded)
     return [Problem(stranded[0]["file"], "", None, "R18", f"reachable in one direction only, through an exit-only "
-                    f"edge: {cut}")]
+                    f"edge: {target_names(stranded)}")]
+
+
+def target_names(nodes: list[Node]) -> str:
+    """Outdoor nodes have no ref_id, so they are named by position."""
+    names = [node["ref_id"] or f"outdoor {node['x']:.3f} {node['y']:.3f}" for node in nodes]
+    more = f" and {len(names) - MAX_NAMED} more" if len(names) > MAX_NAMED else ""
+    return ", ".join(names[:MAX_NAMED]) + more
 
 
 def reach(neighbours: dict[int, list[int]], start: int) -> set[int]:
@@ -594,31 +634,41 @@ def cut_off_problem(component: list[Node], main: list[Node], edges: list[Edge]) 
         points = shapely.MultiPoint([(node["x"], node["y"]) for node in nodes if node["floor_id"] == floor_id])
         return shapely.GeometryCollection([*lines, points])
 
+    # Outdoor nodes have floor_id None, which neither sorts nor compares against a floor id.
+    floor_order = lambda floor_id: floor_id or ""
     shared_floors = {node["floor_id"] for node in component} & {node["floor_id"] for node in main}
     gaps = [(drawn(component, floor_id).distance(drawn(main, floor_id)), floor_id)
-            for floor_id in sorted(shared_floors)]
-    closest = min(gaps, default=None)
-    gap = f"closest gap {closest[0]:.2f} m on {closest[1]}" if closest else "no shared floor"
-    cut = ", ".join(node["ref_id"] for node in component if node["target"])
+            for floor_id in sorted(shared_floors, key=floor_order)]
+    closest = min(gaps, default=None, key=lambda gap_floor: (gap_floor[0], floor_order(gap_floor[1])))
+    gap = f"closest gap {closest[0]:.2f} m on {closest[1] or 'outdoors'}" if closest else "no shared floor"
+    cut = target_names([node for node in component if node["target"]])
     return Problem(component[0]["file"], "", None, "R18", f"cut off from the main network: {cut}; {gap}")
 
 
 def derive(src: Source, floors: dict, pairs: list[dict]) -> tuple[dict[str, list[dict]], list[Problem]]:
     """All package tables except buildings, floors, aliases and manifest (write.py), plus VCN-3's problems."""
     paired = {feature_key(side) for pair in pairs for side in (pair["a"], pair["b"])}
-    nodes, edges, features, rooms, entrances, problems = [], [], {}, [], [], []
+    nodes, edges, features, rooms, entrances, problems, doors = [], [], {}, [], [], [], []
     for floor_file in src.files:
         # One-sided connectors (D12) have no pair and stay out of the graph.
         points = [point for layer in POINT_LAYERS for point in floor_file.layers[layer]
                   if layer != "connectors" or feature_key(point) in paired]
         points.sort(key=lambda point: (point.layer, point.attrs[TRACED_KEY[point.layer]], point.geom.x, point.geom.y))
         floor = floor_graph(floor_file, floors[floor_file.floor], points)
+        doors += [(floor.features.by_point[feature_key(point)][0], point.geom)
+                  for point in points if point.layer == "entrances"]
         nodes += floor.nodes
         edges += floor.edges
         features |= floor.features.by_point
         rooms += floor.features.rooms
         entrances += floor.features.entrances
         problems += floor.problems
+    if src.outdoor is not None:
+        outdoor = floor_graph(src.outdoor, OUTDOOR_ROW, [])
+        outdoor_nodes, outdoor_edges = entrance_links(outdoor, doors)
+        nodes += outdoor_nodes
+        edges += outdoor_edges
+        problems += outdoor.problems
     crossings, connectors, doorway_problems = doorways(pairs, features)
     vertical_edges, links, landings = verticals(src, floors, features)
     nodes, edges, id_problems = assign_ids(nodes, edges + crossings + vertical_edges)

@@ -1,7 +1,7 @@
 -- schema_version 1
 CREATE TABLE manifest (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- keys: package_version, schema_version, coverage, crs, buildings (comma-separated),
---       built_at, source_commit, tool_version, node_count, edge_count, room_count, checksum
+--       built_at, source_commit, tool_version, node_count, edge_count, room_count, attribution, checksum
 
 CREATE TABLE buildings (
   building_id         TEXT PRIMARY KEY,

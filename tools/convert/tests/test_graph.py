@@ -2,7 +2,7 @@
 import math
 
 import pytest
-from fixtures.make_fixtures import ORIGIN, build, clean, conn, derive, entrance, hall, package, room, rules, vert, write_root
+from fixtures.make_fixtures import ORIGIN, build, clean, conn, derive, entrance, hall, outdoor, package, room, rules, vert, write_root
 from pyproj import Transformer
 
 from a2b_convert.checksum import checksum
@@ -280,11 +280,9 @@ def test_entrance_exit_only_defaults_to_no(tmp_path, exit_only, expected):
 
 def test_covered_is_carried_from_the_line(tmp_path):
     """Only outdoor lines trace `covered`; an indoor line leaves it empty and its edges are covered."""
-    world = clean()
-    world["DOW_2"].append(hall((0, 0), (0, -5), kind="outdoor", covered="no"))
-    con = built(tmp_path, world)
-    assert dict(con.execute("SELECT kind, min(covered) FROM edges GROUP BY kind").fetchall()) == {
-        "outdoor": 0, "corridor": 1, "spur": 1, "transition": 1, "connector": 1}
+    con = built(tmp_path, outdoor())
+    assert {r[0]: (r[1], r[2]) for r in con.execute("SELECT kind, min(covered), max(covered) FROM edges GROUP BY kind")} == {
+        "outdoor": (0, 1), "entrance_link": (0, 0), "corridor": (1, 1), "spur": (1, 1), "transition": (1, 1), "connector": (1, 1)}
 
 
 def test_loop_touching_the_network_at_one_vertex_survives(tmp_path):

@@ -11,8 +11,9 @@ import shapely
 from shapely import Point, STRtree
 
 from .geometry import ATTACH, MAX, MERGE, hallway_lines, nearest
-from .load import (ACCESS, EPSG, EXTRA_FIELDS, POINT_LAYERS, VERTICAL_KINDS, Feature, FloorFile, Problem, Source,
-                   connector_floors, floor_code, group_by, parse_float, raster_path, read_raster, suite_members)
+from .load import (ACCESS, EPSG, EXTRA_FIELDS, OUTDOOR_FLOOR, OUTDOOR_KINDS, POINT_LAYERS, VERTICAL_KINDS, Feature,
+                   FloorFile, Problem, Source, connector_floors, floor_code, group_by, parse_float, raster_path,
+                   read_raster, suite_members)
 
 # Distinct vertices under NEAR_VERTEX (5 cm) apart are probably a missed snap; under SHARED_VERTEX (1 µm) they are one
 # shared vertex carrying QGIS float noise.
@@ -20,11 +21,17 @@ NEAR_VERTEX, SHARED_VERTEX = 0.05, 1e-6
 # A barrier value on a line longer than this (m) was probably applied to a whole corridor, not just the barrier (D4).
 BARRIER_LENGTH = 2.0
 FLOOR_HEIGHT_M = (2.5, 8.0)
+# An entrance further than this (m) from its building's outline was traced on the wrong wall or building (R23).
+ENTRANCE_OUTLINE_M = 3.0
+# Outdoor lines sharing more than this (m) are probably an OSM duplicate (W-overlap); an outdoor line running more than
+# INSIDE_M into a footprint is probably mapped through the building (W-inside).
+OVERLAP_M, INSIDE_M = 1.0, 2.0
 
 YES_NO = {"yes", "no"}
 PUBLIC_PRIVATE = {"public", "private"}
 ROOM_NUMBER = re.compile(r"[A-Za-z0-9-]{1,10}")
 CONNECTOR_ID = re.compile(r"[A-Z]+[A-Za-z0-9]+-[A-Z]+[A-Za-z0-9]+(-[A-Z])?")
+ENTRANCE_ID = re.compile(r"[A-Z]+-E-[A-Z0-9-]+")
 # Entrance and vertical ids start with their building; check_feature() compares that prefix with the point's building.
 ID_PREFIXED = {"entrances": "entrance_id", "vertical": "vlink_id"}
 
@@ -36,7 +43,10 @@ REQUIRED = {
     "vertical": ("building", "floor_label", "vlink_id", "kind", "access", "no_reentry"),
     "connectors": ("building", "floor_label", "connector_id", "access", "step_free"),
     "entrances": ("building", "floor_label", "entrance_id", "step_free"),
+    "footprints": ("building_code",),
 }
+# Outdoor lines must carry a surveyed `covered` (the on-foot review).
+REQUIRED_BY_KIND = {"outdoor": ("covered",)}
 # Per field, a value must be in the set, inside the (low, high) range, or match the pattern (R2).
 ALLOWED = {
     "hallways": {
@@ -55,7 +65,8 @@ ALLOWED = {
         "no_reentry": YES_NO,
     },
     "connectors": {"connector_id": CONNECTOR_ID, "access": PUBLIC_PRIVATE, "step_free": YES_NO},
-    "entrances": {"entrance_id": re.compile(r"[A-Z]+-E-[A-Z0-9-]+"), "step_free": YES_NO, "exit_only": YES_NO},
+    "entrances": {"entrance_id": ENTRANCE_ID, "step_free": YES_NO, "exit_only": YES_NO},
+    "footprints": {},
 }
 
 
@@ -160,7 +171,8 @@ def check_feature(feature: Feature, floor_file: FloorFile, floor_rows: dict) -> 
         bad(*feature.geometry_problem)
     elif feature.layer == "hallways" and feature.geom.length == 0:
         bad("R8", "line has zero length")
-    for field in REQUIRED[feature.layer]:
+    kind = attrs.get("kind") if feature.layer == "hallways" else None
+    for field in REQUIRED[feature.layer] + REQUIRED_BY_KIND.get(kind, ()):
         if attrs.get(field) is None:
             bad("R1", f"{field} is empty")
     for field, rule in ALLOWED[feature.layer].items():
@@ -173,11 +185,20 @@ def check_feature(feature: Feature, floor_file: FloorFile, floor_rows: dict) -> 
     id_field = ID_PREFIXED.get(feature.layer)
     if building and id_field and (traced_id := attrs.get(id_field)) and traced_id.split("-")[0] != building:
         bad("R2", f"{id_field} {traced_id} does not start with its building {building}")
+    outdoor_file = floor_file.floor == OUTDOOR_FLOOR
+    outdoor_feature = building == OUTDOOR_FLOOR[0] or label == OUTDOOR_FLOOR[1]
     if building and label:
-        if (building, label) not in floor_rows:
+        if (building, label) not in floor_rows and not outdoor_feature:
             bad("R3", f"{building} floor {label} is not in floors.csv")
+        if outdoor_feature and (building, label) != OUTDOOR_FLOOR:
+            bad("R17", f"building {OUTDOOR_FLOOR[0]} goes with floor_label {OUTDOOR_FLOOR[1]} only")
         if floor_file.building and (building, label) != floor_file.floor:
             bad("R17", f"{building} floor {label} does not belong in {floor_file.name}")
+    if outdoor_file and kind and kind != "outdoor":
+        bad("R17", f"kind {kind} does not belong in {floor_file.name}: every line there is outdoor, and the build "
+                   "tags the edges ending on an entrance as entrance_link")
+    elif not outdoor_file and kind in OUTDOOR_KINDS:
+        bad("R17", f"kind {kind} lines belong in OUTDOOR.gpkg")
     return problems
 
 
@@ -279,22 +300,26 @@ def barrier_lines(lines: list[Feature]) -> list[Problem]:
             and (line.attrs.get("step_free") == "no" or line.attrs.get("min_clear_width_m") is not None)]
 
 
-def unshared_crossings(lines: list[Feature], geoms: np.ndarray, tree: STRtree) -> list[Problem]:
-    """W-cross: lines crossing where neither has a vertex. VCN-3 joins them at the computed crossing, but the
-    junction should be a shared vertex the tracer placed (D4). A crossing where either line has a vertex is already
-    a proper junction and does not warn."""
-    warnings = []
+def vertex_free_crossings(geoms: np.ndarray, tree: STRtree):
+    """(first line_no, second line_no, x, y) for every crossing where neither line has a vertex. A crossing where
+    either line has a vertex is already a proper junction."""
     for first, second in zip(*tree.query(geoms, predicate="crosses")):
         if first >= second:
             continue
         vertices = [shapely.points(shapely.get_coordinates(geoms[line_no])) for line_no in (first, second)]
         for x, y in shapely.get_coordinates(geoms[first].intersection(geoms[second])):
             if all(shapely.distance(line_vertices, Point(x, y)).min() > MERGE for line_vertices in vertices):
-                line = lines[first]
-                warnings.append(Problem(line.file, line.layer, line.fid, "W-cross", f"crosses fid {lines[second].fid} "
-                                        f"at {x:.3f} {y:.3f} with no vertex on either line; joined there, but add a "
-                                        "shared vertex in QGIS"))
-    return warnings
+                yield int(first), int(second), x, y
+
+
+def unshared_crossings(lines: list[Feature], geoms: np.ndarray, tree: STRtree) -> list[Problem]:
+    """W-cross: lines crossing where neither has a vertex. VCN-3 joins them at the computed crossing, but the
+    junction should be a shared vertex the tracer placed (D4). A crossing where either line has a vertex is already
+    a proper junction and does not warn."""
+    return [Problem(lines[first].file, lines[first].layer, lines[first].fid, "W-cross",
+                    f"crosses fid {lines[second].fid} at {x:.3f} {y:.3f} with no vertex on either line; joined there, "
+                    "but add a shared vertex in QGIS")
+            for first, second, x, y in vertex_free_crossings(geoms, tree)]
 
 
 def near_vertices(floor_file: FloorFile, geoms: np.ndarray) -> list[Problem]:
@@ -338,6 +363,139 @@ def check_geometry(floor_file: FloorFile) -> tuple[list[Problem], list[Problem]]
     return problems, warnings
 
 
+# --- the outdoor file (CX-1) ----------------------------------------------------------------------------------------
+
+def check_outdoor_file(outdoor: FloorFile) -> list[Problem]:
+    """OUTDOOR.gpkg as a whole. It has no floors.csv row, warped floorplan or buildings.csv row (R3, R9, R12), but its
+    layers are still EPSG:32617."""
+    name = outdoor.name
+    if outdoor.open_error:
+        return [Problem(name, "", None, "R1", f"cannot open the file: {outdoor.open_error}")]
+    problems = [Problem(name, layer, None, "R1", "required layer is missing") for layer in outdoor.missing]
+    if "hallways" not in outdoor.missing and not hallway_lines(outdoor):
+        problems.append(Problem(name, "hallways", None, "R1", "no outdoor lines: run import-osm"))
+    return problems + [Problem(name, layer, None, "R9", f"layer is EPSG:{epsg}, not EPSG:{EPSG}")
+                       for layer, epsg in outdoor.epsg.items() if epsg != EPSG]
+
+
+def check_doors(lines: list[Feature], entrances: list[Feature]) -> list[Problem]:
+    """VCN-3 merges an outdoor line end lying on a traced entrance point into the entrance node. R20: a line end near
+    an entrance but off it is a missed snap, which would otherwise leave the line dangling. R21: a line passing
+    through the door with a vertex there would put a sidewalk on the entrance node, which must stay the outside end of
+    the door; an end on entrances of two floors has no single door. R22: every traced entrance needs a line."""
+    doors = [entrance for entrance in entrances if entrance.geom is not None]
+    end_of = [(line, xy) for line in lines for xy in (line.geom.coords[0], line.geom.coords[-1])]
+    ends = shapely.points([xy for _, xy in end_of])
+    middles = [(line, shapely.points(shapely.get_coordinates(line.geom)[1:-1])) for line in lines]
+    doors_at = group_by([(k, door) for door in doors for k in np.flatnonzero(shapely.distance(ends, door.geom) <= MERGE)],
+                        lambda k_door: k_door[0])
+    problems = []
+    for door in doors:
+        entrance_id, gaps = door.attrs["entrance_id"], shapely.distance(ends, door.geom)
+        problems += [Problem(end_of[k][0].file, end_of[k][0].layer, end_of[k][0].fid, "R20",
+                             f"ends {gaps[k] * 100:.1f} cm from entrance {entrance_id}; snap it onto the entrance")
+                     for k in np.flatnonzero((gaps > MERGE) & (gaps <= MAX))]
+        problems += [Problem(line.file, line.layer, line.fid, "R21", f"passes through entrance {entrance_id} with a "
+                             "vertex there; only line ends may meet at a door")
+                     for line, vertices in middles if len(vertices) and shapely.distance(vertices, door.geom).min() <= MERGE]
+        if not (gaps <= MERGE).any():
+            problems.append(Problem(door.file, door.layer, door.fid, "R22",
+                                    f"entrance {entrance_id} has no outdoor line ending on it"))
+    for k, found in doors_at.items():
+        if len({floor_code(door) for _, door in found}) > 1:
+            line = end_of[k][0]
+            problems.append(Problem(line.file, line.layer, line.fid, "R21", "ends on entrances of different floors: "
+                                    + ", ".join(sorted(door.attrs["entrance_id"] for _, door in found))))
+    return problems
+
+
+def check_footprints(src: Source, outdoor: FloorFile, entrances: list[Feature]) -> list[Problem]:
+    """R23. Footprints of buildings with no floor file are ignored until CX-A2. GGBL and Dow share a wall and Dow's
+    hallways run up to 2 cm outside its outline, so nothing here uses zero tolerance."""
+    traced = {floor_file.building for floor_file in src.files if floor_file.building}
+    footprints = group_by((footprint for footprint in outdoor.layers["footprints"] if footprint.geom is not None
+                           and footprint.attrs.get("building_code") in traced),
+                          lambda footprint: footprint.attrs["building_code"])
+    problems = [Problem(outdoor.name, "footprints", None, "R23",
+                        f"{building} has {len(footprints.get(building, []))} footprints; it needs exactly one")
+                for building in sorted(traced) if len(footprints.get(building, [])) != 1]
+    for footprint in (footprint for group in footprints.values() for footprint in group):
+        bad = lambda message: problems.append(Problem(footprint.file, footprint.layer, footprint.fid, "R23", message))
+        if not footprint.geom.is_valid:
+            bad(f"footprint is invalid: {shapely.is_valid_reason(footprint.geom)}")
+        if footprint.geom.interiors:
+            bad("footprint has holes; trace the outer outline only")
+    for entrance in entrances:
+        if entrance.geom is None or len(outline := footprints.get(entrance.attrs["building"], [])) != 1:
+            continue
+        if (gap := outline[0].geom.boundary.distance(entrance.geom)) > ENTRANCE_OUTLINE_M:
+            problems.append(Problem(entrance.file, entrance.layer, entrance.fid, "R23",
+                                    f"entrance is {gap:.2f} m from the outline of {entrance.attrs['building']}; "
+                                    f"over {ENTRANCE_OUTLINE_M:g} m"))
+    return problems
+
+
+def unjoined_touches(lines: list[Feature], geoms: np.ndarray, tree: STRtree) -> list[Problem]:
+    """W-unjoined: outdoors, lines join only at shared vertices (VCN-3), so a vertex lying on another line that has no
+    vertex there, typically a T-join snapped without topological editing, is a silent dead end."""
+    warnings = []
+    for line_no, line in enumerate(lines):
+        for x, y in shapely.get_coordinates(line.geom):
+            for other_no in tree.query(Point(x, y), predicate="dwithin", distance=MERGE):
+                other_vertices = shapely.points(shapely.get_coordinates(geoms[other_no]))
+                if other_no != line_no and shapely.distance(other_vertices, Point(x, y)).min() > MERGE:
+                    warnings.append(Problem(line.file, line.layer, line.fid, "W-unjoined",
+                                            f"vertex {x:.3f} {y:.3f} lies on fid {lines[other_no].fid}, which has no "
+                                            "vertex there, so they do not join; add a shared vertex if they meet"))
+    return warnings
+
+
+def outdoor_crossings(lines: list[Feature], geoms: np.ndarray, tree: STRtree) -> list[Problem]:
+    """W-cross outdoors: unlike indoors, a vertex-free crossing is not joined, because it is usually a grade
+    separation (the underpass)."""
+    return [Problem(lines[first].file, lines[first].layer, lines[first].fid, "W-cross",
+                    f"crosses fid {lines[second].fid} at {x:.3f} {y:.3f} with no shared vertex; not joined, as at the "
+                    "underpass. Add a shared vertex if they meet at grade")
+            for first, second, x, y in vertex_free_crossings(geoms, tree)]
+
+
+def overlaps(lines: list[Feature], geoms: np.ndarray, tree: STRtree) -> list[Problem]:
+    """W-overlap: R14 only catches duplicates with identical shapes; a sidewalk overlapping a crossing is a typical
+    OSM duplicate."""
+    warnings = []
+    for first, second in zip(*tree.query(geoms, predicate="dwithin", distance=MERGE)):
+        if first >= second:
+            continue
+        a, b = geoms[first], geoms[second]
+        if (shared := max(a.intersection(b.buffer(MERGE)).length, b.intersection(a.buffer(MERGE)).length)) > OVERLAP_M:
+            line = lines[first]
+            warnings.append(Problem(line.file, line.layer, line.fid, "W-overlap",
+                                    f"shares {shared:.2f} m with fid {lines[second].fid}; delete the duplicate"))
+    return warnings
+
+
+def inside_footprints(lines: list[Feature], outdoor: FloorFile) -> list[Problem]:
+    """W-inside: only a warning, because arcades and building passages are legitimate."""
+    shrunk = [footprint.geom.buffer(-INSIDE_M) for footprint in outdoor.layers["footprints"]
+              if footprint.geom is not None and footprint.geom.is_valid]
+    return [Problem(line.file, line.layer, line.fid, "W-inside", f"runs {inside:.2f} m into the part of a footprint more "
+                    f"than {INSIDE_M:g} m from its outline; check it is a passage people walk")
+            for line in lines for inside in [sum(line.geom.intersection(area).length for area in shrunk)] if inside > 0]
+
+
+def check_outdoor(src: Source, outdoor: FloorFile, entrances: list[Feature]) -> tuple[list[Problem], list[Problem]]:
+    """Every rule about the outdoor network that needs the file's lines together. W-snap and W-vertex apply as on any
+    floor; W-cross keeps its test but not its join, and W-barrier does not apply (an outdoor flight of steps is often
+    over 2 m)."""
+    lines = hallway_lines(outdoor)
+    geoms = np.array([line.geom for line in lines], dtype=object)
+    tree = STRtree(geoms)
+    problems = check_doors(lines, entrances) + check_footprints(src, outdoor, entrances)
+    warnings = missed_snaps(lines, geoms, tree) + near_vertices(outdoor, geoms) + overlaps(lines, geoms, tree)
+    warnings += outdoor_crossings(lines, geoms, tree) + unjoined_touches(lines, geoms, tree)
+    return problems, warnings + inside_footprints(lines, outdoor)
+
+
 # --- the stage ------------------------------------------------------------------------------------------------------
 
 def validate(src: Source) -> tuple[list[Problem], list[Problem]]:
@@ -363,5 +521,16 @@ def validate(src: Source) -> tuple[list[Problem], list[Problem]]:
                   if CONNECTOR_ID.fullmatch(connector.attrs["connector_id"])]
     connector_problems, connector_warnings = check_connectors(src, connectors)
     problems += connector_problems + check_vertical(complete("vertical", "vlink_id", "kind"))
-    problems += check_unique(complete("rooms"), complete("entrances", "entrance_id"))
+    entrances = complete("entrances", "entrance_id")
+    problems += check_unique(complete("rooms"), entrances)
+
+    # Every outdoor rule runs only when OUTDOOR.gpkg exists; a file that cannot be read whole gets only its R1/R9.
+    if (outdoor := src.outdoor) is not None:
+        file_problems = check_outdoor_file(outdoor)
+        problems += file_problems + [problem for layer in outdoor.layers.values() for feature in layer
+                                     for problem in check_feature(feature, outdoor, floor_rows)]
+        if not file_problems:
+            outdoor_problems, outdoor_warnings = check_outdoor(src, outdoor, entrances)
+            problems += outdoor_problems
+            warnings += outdoor_warnings
     return sorted(problems, key=report_order), sorted(warnings + connector_warnings, key=report_order)

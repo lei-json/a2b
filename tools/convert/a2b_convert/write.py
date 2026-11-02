@@ -15,6 +15,8 @@ from .load import EPSG, Source
 
 SCHEMA = Path(__file__).with_name("schema.sql").read_text()
 SCHEMA_VERSION = 1
+# The exact credit the app shows wherever it displays outdoor map data (ODbL; handed to NAV-3).
+ATTRIBUTION = "© OpenStreetMap contributors, ODbL — openstreetmap.org/copyright"
 TOOL_VERSION = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]["version"]
 
 
@@ -32,16 +34,25 @@ def alias_rows(rooms: list[dict]) -> list[dict]:
     return rows
 
 
+def footprint_text(outline: shapely.Polygon) -> str:
+    """The outer ring as 'x y;x y;...', closed and counter-clockwise (OSM gives Dow's clockwise and GGBL's
+    counter-clockwise), 3 decimals like edge shapes."""
+    ring = shapely.orient_polygons(outline).exterior.coords
+    return ";".join(f"{x:.3f} {y:.3f}" for x, y in ring)
+
+
 def building_rows(src: Source) -> list[dict]:
-    """Buildings with a floor file. footprint and destination_node_id wait for CX-1 and CX-A2."""
+    """Buildings with a floor file. destination_node_id waits for CX-A2."""
     names = {row["building_id"]: row["name"] for row in src.buildings}
+    footprints = {footprint.attrs["building_code"]: footprint_text(footprint.geom)
+                  for footprint in (src.outdoor.layers["footprints"] if src.outdoor else [])}
     rows = []
     for building in sorted({floor_file.building for floor_file in src.files}):
         hallways = [line.geom for floor_file in src.files if floor_file.building == building
                     for line in floor_file.layers["hallways"]]
         left, bottom, right, top = shapely.total_bounds(hallways)
         rows.append({"building_id": building, "name": names[building], "center_x": (left + right) / 2,
-                     "center_y": (bottom + top) / 2, "footprint": None, "indoor_mapped": 1,
+                     "center_y": (bottom + top) / 2, "footprint": footprints.get(building), "indoor_mapped": 1,
                      "destination_node_id": None})
     return rows
 
@@ -106,6 +117,7 @@ def fill(con: sqlite3.Connection, path: Path, data: dict, src: Source, build_num
         "node_count": str(len(data["nodes"])),
         "edge_count": str(len(data["edges"])),
         "room_count": str(len(data["rooms"])),
+        "attribution": ATTRIBUTION,
         "checksum": checksum(path),
     }
     con.executemany("INSERT INTO manifest VALUES (?, ?)", sorted(manifest.items()))
