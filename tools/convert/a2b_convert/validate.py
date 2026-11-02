@@ -373,7 +373,7 @@ def check_outdoor_file(outdoor: FloorFile) -> list[Problem]:
         return [Problem(name, "", None, "R1", f"cannot open the file: {outdoor.open_error}")]
     problems = [Problem(name, layer, None, "R1", "required layer is missing") for layer in outdoor.missing]
     if "hallways" not in outdoor.missing and not hallway_lines(outdoor):
-        problems.append(Problem(name, "hallways", None, "R1", "no outdoor lines: run import-osm"))
+        problems.append(Problem(name, "hallways", None, "R1", "no outdoor lines: seed them with QuickOSM"))
     return problems + [Problem(name, layer, None, "R9", f"layer is EPSG:{epsg}, not EPSG:{EPSG}")
                        for layer, epsg in outdoor.epsg.items() if epsg != EPSG]
 
