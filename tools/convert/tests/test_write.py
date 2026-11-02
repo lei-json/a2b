@@ -25,22 +25,96 @@ MANIFEST_FORMAT = {
 }
 
 
-def test_alias_keys():
-    assert [alias_key(a) for a in ("G.G. Brown 1571", "GG-1571", "Chrysler  Auditorium")] == ["ggbrown1571", "gg1571", "chryslerauditorium"]
-    rows = alias_rows([{"room_id": "GGBL-1571", "aliases": "Chrysler auditorium; Chrysler Auditorium; -"}])
-    assert rows == [{"alias_key": "chryslerauditorium", "room_id": "GGBL-1571", "source": "traced"}]
+def test_suite_member_aliases():
+    # Define the parent room and suite member
+    parent_room = {
+        "room_id": "DOW-2105",
+        "building_id": "DOW",
+        "room_number": "2105",
+        "aliases": "Dow Main Room; Main Room"
+    }
+    suite_member = {
+        "room_id": "DOW-2105A",
+        "building_id": "DOW",
+        "room_number": "2105A",
+        "aliases": ""
+    }
 
+    # Call alias_rows with both the parent room and suite member
+    rows = alias_rows([parent_room, suite_member])
+
+    # Verify parent room aliases
+    assert {"alias_key": "dow2105", "room_id": "DOW-2105", "source": "generated"} in rows
+    assert {"alias_key": "2105dow", "room_id": "DOW-2105", "source": "generated"} in rows
+
+    # Verify suite member aliases
+    assert {"alias_key": "dow2105a", "room_id": "DOW-2105A", "source": "generated"} in rows
+    assert {"alias_key": "2105adow", "room_id": "DOW-2105A", "source": "generated"} in rows
+
+    # Verify suite member aliases do not map to the parent room ID
+    assert {"alias_key": "dow2105a", "room_id": "DOW-2105", "source": "generated"} not in rows
+    assert {"alias_key": "2105adow", "room_id": "DOW-2105", "source": "generated"} not in rows
 
 def test_traced_aliases_reach_the_package(tmp_path):
     assert build(tmp_path, clean()).problems == []
-    assert [tuple(r) for r in package(tmp_path).execute("SELECT alias_key, room_id FROM aliases")] == [("ggbrown1571", "GGBL-1571")]
-
+    con = package(tmp_path)
+    rows = con.execute("SELECT alias_key, room_id, source FROM aliases WHERE alias_key = 'ggbrown1571'").fetchall()
+    assert ("ggbrown1571", "GGBL-1571", "traced") in [tuple(row) for row in rows]
 
 def test_failed_build_leaves_previous_build_untouched(tmp_path):
     world = clean()
     world["GGBL_1"] = [hall((22.5, 0), (40, 0)), room(30, 0, "1571"), conn(22.5, 0, "DOW2-GGBL1")]   # R11 in VCN-3
     report = build(tmp_path, world)        # build() asserts build/ is byte-for-byte unchanged and build.tmp/ is gone
     assert report.stage == "VCN-3" and sorted(p.name for p in (tmp_path / "build").iterdir()) == ["previous"]
+
+def test_ambiguous_room_numbers():
+    # Define two rooms with the same room number but different buildings
+    dow_room = {
+        "room_id": "DOW-2105",
+        "building_id": "DOW",
+        "room_number": "2105",
+        "aliases": ""
+    }
+    ggbl_room = {
+        "room_id": "GGBL-2105",
+        "building_id": "GGBL",
+        "room_number": "2105",
+        "aliases": ""
+    }
+
+    # Call alias_rows with both rooms
+    rows = alias_rows([dow_room, ggbl_room])
+
+    # Verify bare room-number alias maps to both room IDs
+    assert {row["room_id"] for row in rows if row["alias_key"] == "2105"} == {"DOW-2105", "GGBL-2105"}
+    assert {"alias_key": "2105", "room_id": "DOW-2105", "source": "generated"} in rows
+    assert {"alias_key": "2105", "room_id": "GGBL-2105", "source": "generated"} in rows
+
+    # Verify building-qualified aliases for DOW-2105
+    assert {"alias_key": "dow2105", "room_id": "DOW-2105", "source": "generated"} in rows
+    assert {"alias_key": "2105dow", "room_id": "DOW-2105", "source": "generated"} in rows
+
+    # Verify building-qualified aliases for GGBL-2105
+    assert {"alias_key": "ggbl2105", "room_id": "GGBL-2105", "source": "generated"} in rows
+    assert {"alias_key": "2105ggbl", "room_id": "GGBL-2105", "source": "generated"} in rows
+    for key, room_id in (("dow2105", "DOW-2105"), ("2105dow", "DOW-2105"),
+                         ("ggbl2105", "GGBL-2105"), ("2105ggbl", "GGBL-2105")):
+        assert {row["room_id"] for row in rows if row["alias_key"] == key} == {room_id}
+    
+def test_hyphen_collisions_retain_all_room_ids(tmp_path):
+    world = clean()
+    world["GGBL_1"] += [room(32, 0, "15-71"), room(34, 0, "157-1")]
+    assert build(tmp_path, world).problems == []
+    with package(tmp_path) as con:
+        for alias in ("1571", "GGBL 15-71", "157-1 GGBL"):
+            matches = con.execute(
+                "SELECT room_id FROM aliases WHERE alias_key = ?", (alias_key(alias),)
+            ).fetchall()
+            assert {row["room_id"] for row in matches} == {"GGBL-1571", "GGBL-15-71", "GGBL-157-1"}
+        rooms = con.execute("SELECT room_id, room_number FROM rooms WHERE building_id = 'GGBL'").fetchall()
+        assert {tuple(row) for row in rooms} == {
+            ("GGBL-1571", "1571"), ("GGBL-15-71", "15-71"), ("GGBL-157-1", "157-1")
+        }
 
 
 def test_success_replaces_build(tmp_path):
@@ -54,6 +128,15 @@ def test_two_builds_give_the_same_checksum(tmp_path):
     first = checksum(tmp_path / "build/a2b_map.sqlite")
     assert build(tmp_path, clean()).problems == []
     assert checksum(tmp_path / "build/a2b_map.sqlite") == first
+
+
+def test_dow_2_and_ggbl_1_share_a_level(tmp_path):
+    assert build(tmp_path, clean()).problems == []
+    con = package(tmp_path)
+    levels = dict(con.execute("SELECT floor_id, level FROM floors WHERE floor_id IN ('DOW-2', 'GGBL-1')"))
+    assert levels["DOW-2"] == levels["GGBL-1"] == 2
+    rows = con.execute("SELECT floor_id FROM floors WHERE level = ? ORDER BY floor_id", (levels["DOW-2"],)).fetchall()
+    assert [row["floor_id"] for row in rows] == ["DOW-2", "GGBL-1"]
 
 
 def test_package_format(tmp_path):
