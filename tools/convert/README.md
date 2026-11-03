@@ -1,24 +1,24 @@
 # a2b_convert: architecture and design guide
 
-This tool turns hand-traced indoor floor maps (QGIS GeoPackages) into a routable graph, shipped to the A2B app as one read-only SQLite file. This guide explains how it is built and why, so the design can be defended decision by decision. The code's docstrings hold the line-level detail.
+This tool turns hand-traced indoor floor maps and a reviewed outdoor walkway network (QGIS GeoPackages) into a routable graph, shipped to the A2B app as one read-only SQLite file. This guide explains how it is built and why, so the design can be defended decision by decision. The code's docstrings hold the line-level detail.
 
-**References.** "4.5.1"-style numbers are sections of `A2B_Technical_Implementation_Proposal.md` (repo root). R1–R19 (rejection rules), D1–D13 (design decisions) and "step N" refer to *VCN-1–3 Implementation Plan: Dow 2 + GGBL 1* (revised Oct 20), which is kept outside the repo.
+**References.** "4.5.1"-style numbers are sections of `A2B_Technical_Implementation_Proposal.md` (repo root). R1–R19 (rejection rules), D1–D13 (design decisions) and "step N" refer to *VCN-1–3 Implementation Plan: Dow 2 + GGBL 1* (revised Oct 20), which is kept outside the repo. R20–R23 and the outdoor network come from `feature_plans/CX-1_Outdoor_Walkway_Network_Implementation_Proposal.md` ("CX-1 plan").
 
 ---
 
 ## 1. The 30-second answer
 
-> Tracers draw corridors as lines and rooms, doors and entrances as points, one GeoPackage per floor. The converter runs three stages. **Validation** (VCN-1) checks every feature against 19 rules and reports all problems at once. **Alignment** (VCN-2) pairs the two sides of each doorway between buildings. **Graph derivation** (VCN-3) cuts the lines into edges wherever corridors meet or a point attaches, merges cut ends within 1 cm into nodes, and gives every room, connector and entrance its own node. Node and edge ids come from sorting by content, so the same map always gives the same package, byte for byte. The package is checksummed over raw binary values so the Python builder and the Swift app agree exactly, and it only replaces the previous build once every check has passed.
+> Tracers draw corridors as lines and rooms, doors and entrances as points, one GeoPackage per floor, plus one `OUTDOOR.gpkg` of sidewalks seeded from OpenStreetMap and reviewed on foot. The converter runs three stages. **Validation** (VCN-1) checks every feature against 23 rules and reports all problems at once. **Alignment** (VCN-2) pairs the two sides of each doorway between buildings. **Graph derivation** (VCN-3) cuts the lines into edges wherever corridors meet or a point attaches, merges cut ends within 1 cm into nodes, gives every room, connector and entrance its own node, and joins the outdoor network to the entrances it ends on. Node and edge ids come from sorting by content, so the same map always gives the same package, byte for byte. The package is checksummed over raw binary values so the Python builder and the Swift app agree exactly, and it only replaces the previous build once every check has passed.
 
-Current output for Dow 2 + GGBL 1:
+Current output for Dow 2 + GGBL 1 and the outdoor network within 150 m of them:
 
 | | Count | Breakdown |
 |---|---|---|
-| Nodes | 434 | 71 junction, 181 attach, 176 room, 2 connector, 4 entrance |
-| Edges | 440 | 257 corridor, 176 spur, 6 transition, 1 doorway connector |
+| Nodes | 695 | 332 junction (261 of them outdoor), 181 attach, 176 room, 2 connector, 4 entrance |
+| Edges | 734 | 257 corridor, 176 spur, 6 transition, 1 doorway connector, 290 outdoor (5.6 km), 4 entrance link |
 | Room rows | 234 | 176 traced rooms plus 58 suite members |
 
-Building takes about 2 seconds. All 107 tests pass.
+Building takes about 8 seconds. All 143 tests pass.
 
 ## 2. Running it
 
@@ -28,10 +28,10 @@ cd tools/convert
 conda run -n a2b python -m a2b_convert validate     # VCN-1 only: what tracers run before review
 conda run -n a2b python -m a2b_convert build        # VCN-1..3 -> build/a2b_map.sqlite + build/floorplans/
 conda run -n a2b python -m a2b_convert oracle PACKAGE OUT.csv   # IOPE-2 all-pairs expected costs
-conda run -n a2b python -m pytest -q                # 107 tests
+conda run -n a2b python -m pytest -q                # 143 tests
 ```
 
-Close QGIS first. While QGIS has a floor file open, its newest edits sit in a `*.gpkg-wal` side file that the tool cannot see, so it would build from stale data.
+Close QGIS first. While QGIS has a GeoPackage open, its newest edits sit in a `*.gpkg-wal` side file that the tool cannot see, so it would build from stale data.
 
 ---
 
@@ -42,11 +42,12 @@ Close QGIS first. While QGIS has a floor file open, its newest edits sit in a `*
 | Input | What it holds |
 |---|---|
 | `gpkg/<BUILDING>_<label>.gpkg` | One file per floor, five layers. `hallways` are lines along corridor centres. `rooms`, `connectors`, `entrances` and `vertical` (stairs and elevators) are points. |
+| `gpkg/OUTDOOR.gpkg` | Optional; the outdoor network (CX-1). `hallways` are `kind = outdoor` lines with the floor files' columns (`building = OUTDOOR`, `floor_label = OUT`). `footprints` are building outlines (Polygon, `building_code`). Seeded once with QuickOSM and reviewed by hand; never regenerated by the build (CX-1 plan section 3) |
 | `floors.csv`, `buildings.csv` | Level, height and floorplan image per floor; full building names |
 | `plans/warped/*.tif` | Georeferenced floorplan images (UTM zone 17N) |
 
 **Output:** `build/a2b_map.sqlite` plus one PNG per floor.
-- The package's tables are defined in `a2b_convert/schema.sql`: `nodes`, `edges`, `rooms`, `aliases`, `connectors`, `entrances`, `floors`, `buildings`, the `vertical_*` tables, and a `manifest`.
+- The package's tables are defined in `a2b_convert/schema.sql`: `nodes`, `edges`, `rooms`, `aliases`, `connectors`, `entrances`, `floors`, `buildings`, the `vertical_*` tables, and a `manifest`. CX-1 needed no schema change: schema v1 already had the `outdoor` and `entrance_link` edge kinds, `covered`, nodes with a NULL floor, and `buildings.footprint`.
 - The app opens it read-only and runs A\* over it.
 
 **Why it's hard:**
@@ -61,14 +62,17 @@ Close QGIS first. While QGIS has a floor file open, its newest edits sit in a `*
 ```
             ┌────────── load.py ──────────┐   reads files once into immutable records (Source)
 map/ ──────►│ FloorFile · Feature · CSVs  │   never writes to the sources
+            │ Source.files · .outdoor     │   OUTDOOR.gpkg kept apart from the floor files
             └──────────────┬──────────────┘
                            ▼
- VCN-1   validate.py   R1–R9, R12, R17, R19 + warnings    "is the tracing well formed?"
+ VCN-1   validate.py   R1–R9, R12, R17, R19–R23           "is the tracing well formed?"
+                       + warnings                         (R20–R23 only when OUTDOOR.gpkg exists)
                            │  any rejection → stop, exit 1, build/ untouched
                            ▼
  VCN-2   align.py      R10, R15                           floors rows, doorway pairs, PNGs → build.tmp/
-                           ▼
- VCN-3   graph.py      R11, R14, R16, R18                 nodes, edges, rooms, connectors, entrances
+                           ▼                              (no alignment outdoors)
+ VCN-3   graph.py      R11, R14, R16, R18                 nodes, edges, rooms, connectors, entrances,
+                                                          outdoor network joined at entrances
                            ▼
          write.py      schema → one transaction → checksum → manifest → integrity checks
                            ▼
@@ -79,12 +83,12 @@ map/ ──────►│ FloorFile · Feature · CSVs  │   never writes t
 
 | Module | Lines | Owns |
 |---|---|---|
-| `load.py` | 201 | Reading GeoPackages, CSVs and rasters; the shared vocabulary (`ACCESS`, `VERTICAL_KINDS`) and attribute helpers |
+| `load.py` | 211 | Reading GeoPackages, CSVs and rasters; the shared vocabulary (`ACCESS`, `VERTICAL_KINDS`) and attribute helpers |
 | `geometry.py` | 33 | The three tolerances (D6) and the attach rule (`nearest`), shared so VCN-1 and VCN-3 can never disagree |
-| `validate.py` | 367 | VCN-1: every rejection rule that needs only the tracing |
+| `validate.py` | 536 | VCN-1: every rejection rule that needs only the tracing, including the outdoor file, doors and footprints |
 | `align.py` | 78 | VCN-2: floor rows, doorway pairing, floorplan PNGs |
-| `graph.py` | 637 | VCN-3: the graph algorithm (section 5) |
-| `write.py` | 116 | The SQLite package and manifest |
+| `graph.py` | 687 | VCN-3: the graph algorithm (section 5), including the outdoor network (section 5.1) |
+| `write.py` | 176 | The SQLite package and manifest, including building footprints |
 | `checksum.py` | 28 | `checksum_v1`, the published spec; kept verbatim so the Python and Swift sides match |
 | `oracle.py` | 108 | IOPE-2's independent all-pairs expected costs, with its own cost function (see `app/RouteFinder/README.md`) |
 | `__init__.py`, `__main__.py` | 105 | Stage gating, staged output, CLI subcommands |
@@ -113,7 +117,7 @@ Worked example: a corridor A–B–C with a side corridor B–D, and a room R tr
 1. **Index the lines** (`index_lines`). Valid lines are sorted by rounded coordinates, so every later tie-break is independent of file order and QGIS feature ids. A position on a line is an *offset*: metres from its first vertex.
 2. **Touch points** (`touch_offsets`). This finds where lines meet, from one bulk spatial-index query per floor:
    - Another line's vertex lies on this line, or this line's vertex lies on another (a T-junction where only one line has the vertex).
-   - Two lines cross with no vertex on either. On one floor, crossing corridors always meet, so they are joined, with a `W-cross` warning.
+   - Two lines cross with no vertex on either. On one floor, crossing corridors always meet, so they are joined, with a `W-cross` warning. Outdoors they are not (section 5.1).
    - A line ends on its own middle (a "P" or lollipop shape; `self_touches`).
 3. **Attach points** (`attach_offsets`). Each point projects onto its nearest line within 1 m (`geometry.nearest`). Ties within 1 cm go to the line that sorts first.
 4. **Snap** (`snap`). An attach position slides along its line to a vertex or touch point within 0.5 m, else onto the previous attach position within 0.5 m. Two rooms on facing sides of a corridor, 4 cm apart, therefore share one attach node, with no 4 cm "micro-edge" between them.
@@ -125,9 +129,31 @@ Worked example: a corridor A–B–C with a side corridor B–D, and a room R tr
 **Across floors and finishing:**
 - **Doorways** (`doorways`). One `connector` edge joins the two buildings' connector nodes; R11 rejects the pair if they're more than 1 m apart. A crossing is therefore attach → transition → connector edge → transition → attach, and the router charges 2.5 s per transition.
 - **Verticals** (`verticals`). Stairs join consecutive landings; elevators join every pair of floors. Only synthetic fixtures use these so far.
-- **Stable ids** (`assign_ids`). Nodes are sorted by (file, layer, x, y, kind, traced key), edges by (lower id, higher id, kind, SHA-256 of shape). A tie means the same thing was traced twice (R14).
+- **Stable ids** (`assign_ids`). Nodes are sorted by (outdoor last, file, layer, x, y, kind, traced key), edges by (lower id, higher id, kind, SHA-256 of shape). Outdoor nodes have no floor and sort after every floor's, so outdoor edits never shift an indoor node id. A tie means the same thing was traced twice (R14).
 - **Orientation** (`finish_edge`). Spurs and transitions run attach → feature, so "walking from → to" means *entering* a room, stairwell or connector doorway, but *leaving* the building at an entrance, whose node is the outside end of the door. Every other edge runs from the lower id to the higher, and shapes and bearings follow that direction.
-- **Connectivity** (`connectivity`, R18). Every public room, connector and entrance must be in one network over public edges, *respecting one-way edges*. A floor reachable only through a stair landing that locks behind you is rejected.
+- **Connectivity** (`connectivity`, R18). Every public room, connector and entrance, and every node on a public outdoor edge, must be in one network over public edges, *respecting one-way edges*. A floor reachable only through a stair landing that locks behind you is rejected, and so is an outdoor island. Messages list at most 10 stranded targets, outdoor ones by coordinates.
+
+### 5.1 The outdoor network (CX-1)
+
+`OUTDOOR.gpkg` is read into `Source.outdoor`, never into `Source.files`. That separation is load-bearing: it keeps the outdoor file out of building rows, alignment, the floors table, connector checks and uniqueness checks, and every outdoor rule is written against `Source.outdoor` explicitly.
+
+```
+  OUTDOOR.gpkg (floor NULL)                     GGBL_1.gpkg
+
+  ──sidewalk──●──steps or ramp (outdoor)──● landing
+                                          │ outdoor line ending on the entrance point
+                                          ▼  (its edge becomes entrance_link)
+              ◎ entrance node ──transition (entrance)──► ● attach ──corridor──
+                (the outdoor node on the entrance point is dropped; its edges are re-pointed here)
+```
+
+- **Same algorithm, pseudo-floor.** Outdoor lines go through `floor_graph()` with `{floor_id: None, level: None}`, so clustering, bends and bearings carry over. Every outdoor node is a `junction`; no points attach outdoors.
+- **Joins only at shared vertices.** Indoors, a crossing or a vertex lying on another line is joined. Outdoors a join needs a vertex on *both* lines within 1 cm. A crossing without one is treated as a grade separation (a sidewalk over an underpass), so there is no `layer` column. The 150 m area has none, so on the real package a `W-cross` means a missed join; only the test world has an underpass. The two cases that would otherwise be silent dead ends warn instead: `W-cross` (vertex-free crossing) and `W-unjoined` (a vertex on a line that has none there).
+- **Entrances join by position** (`entrance_links`). An outdoor node within 1 cm of a traced entrance point is *merged* into the entrance node, not bridged, and every edge ending there becomes `entrance_link`. The entrance node therefore stays the outside end of the door, and the router sees landing → `entrance_link` → entrance → transition → attach. VCN-1 guarantees only line ends meet a door: R20 rejects an end within 1 m but off the point (a missed snap, with its gap), R21 a line passing through a door with a vertex there or an end on two floors' entrances, and R22 an entrance with no line.
+- **R18 does the acceptance check.** Every node on a public outdoor edge is a `"both"` target, so the existing `connectivity` and `one_way_problems` prove that every room reaches the outdoor network and back, and reject outdoor islands, with no new traversal.
+- **`covered`** defaults to 0 on outdoor edges unless the line says `yes`, so a missing value never makes a sidewalk count as covered.
+- **Footprints** (R23): one valid, hole-free Polygon per building that has a floor file, and every entrance within 3 m of its own building's outline. `write.py` stores the outer ring in `buildings.footprint` as `'x y;x y;…'`, closed and explicitly counter-clockwise (OSM gives Dow's clockwise and GGBL's counter-clockwise), 3 decimals.
+- **Outdoor rules run only when `OUTDOOR.gpkg` exists,** so the test worlds without one keep passing. A real-package test asserts outdoor edges exist, so a deleted or renamed file can't pass silently.
 
 ---
 
@@ -165,13 +191,14 @@ Each entry gives the decision, the reason for it, and the alternative it beat.
 
 **6.8 Validate fully; warn when unsure.**
 - Rejections (R-rules) are definite errors.
-- Warnings (`W-snap`, `W-cross`, `W-vertex`, `W-tie`, `W-barrier`, `W-deferred`) flag likely tracing mistakes that still produce a valid graph.
+- Warnings (`W-snap`, `W-cross`, `W-vertex`, `W-tie`, `W-barrier`, `W-deferred`) flag likely tracing mistakes that still produce a valid graph. Outdoors, `W-barrier` doesn't apply (any flight of outdoor steps is over 2 m), and three more run: `W-unjoined` (section 5.1), `W-overlap` (two lines sharing more than 1 m, typically a duplicate OSM way, which R14 misses unless the shapes are identical) and `W-inside` (a line more than 2 m into a footprint; only a warning, since arcades and building passages are real).
 - *Why:* tracers learn to ignore noisy checks, so a warning fires only where it is actionable. One example: shared vertices that differ by about 1e-9 m of QGIS float noise are treated as identical.
 
 **6.9 Schema stability over completeness (D11, D12).**
 - Fields the team decided not to trace (`space_type`, `entrance_class`, `entry`) are written as fixed placeholders. *Why:* making the columns nullable would have changed the app contract and its `schema_version`.
 - A doorway to an untraced building (`GGBL1-EECS2`) is skipped with a warning instead of rejected.
 - Bridge joins are rejected (R15) until one is traced, rather than routed unchecked.
+- The manifest gains an `attribution` key with the OpenStreetMap credit string (ODbL; see `map/plans/osm/LICENSE.md`). It is written on every build, with or without an outdoor file, and the manifest is outside the checksum.
 
 **6.10 Package safety for a read-only app.**
 - `journal_mode=DELETE` (never WAL), one transaction with deferred foreign keys, then `foreign_key_check`, `integrity_check` and `VACUUM`.
@@ -187,7 +214,7 @@ Each entry gives the decision, the reason for it, and the alternative it beat.
 
 | Evidence | What it shows |
 |---|---|
-| 107 tests (`tests/`) | Every R-rule has a fixture breaking exactly that rule. Every graph rule has a positive test: node kinds, snapping, clustering bounds, bends, barriers, doorways, synthetic stairs and elevators, orientation, bearings, stable ids. |
+| 143 tests (`tests/`) | Every R-rule has a fixture breaking exactly that rule. Every graph rule has a positive test: node kinds, snapping, clustering bounds, bends, barriers, doorways, synthetic stairs and elevators, orientation, bearings, stable ids. `test_outdoor.py` adds an outdoor world: an underpass that must not join, shared-vertex T-joins, two lines merging into one entrance, footprint ring orientation, and indoor ids unchanged by the outdoor file. |
 | Synthetic fixtures (`tests/fixtures/make_fixtures.py`) | Tests never depend on the real tracing; each builds a tiny world in metres. |
 | Checksum test vector | `checksum_v1.sqlite` hashes to the published value, shared with the Swift tests. |
 | Determinism | Two builds give the same checksum (also run in CI). |
@@ -215,7 +242,7 @@ These came from building against real data and from three external code reviews.
 ## 9. Likely questions, with answers
 
 **Q: Why a graph, and not routing over the polygons of the floorplan?**
-A: The app needs fast, explainable A\* on a phone, with costs per corridor stretch (steps, widths, doors). A centre-line graph is small (434 nodes for two floors), easy to cost, and its edges map one-to-one onto traced, reviewable features.
+A: The app needs fast, explainable A\* on a phone, with costs per corridor stretch (steps, widths, doors). A centre-line graph is small (695 nodes for two floors and their surrounding sidewalks), easy to cost, and its edges map one-to-one onto traced, reviewable features.
 
 **Q: What does "attach node" mean, and why not put the room directly on the corridor?**
 A: The attach node is the point on the corridor outside the door; the room node hangs off it on a zero-length spur. The corridor node keeps its corridor meaning, and several points can share it without clashing (decision 6.2).
@@ -235,6 +262,9 @@ A: VCN-1 lists every problem with file, layer, feature id and rule. The build st
 **Q: How does a route cross from Dow into GGBL?**
 A: Through a doorway join: Dow attach → transition → Dow connector node → `connector` edge → GGBL connector node → transition → GGBL attach. The building and floor change is announced where `floor_id` changes.
 
+**Q: How does a route leave a building?**
+A: Through an entrance: attach → transition → entrance node → `entrance_link` → outdoor edges. The entrance link is the traced outdoor line that ends on the door; the build finds the door by position and tags the edge (section 5.1). Outdoor edges have no `floor_id`.
+
 **Q: How are accessibility constraints represented?**
 A: On edges, never on whole corridors. Tracers end a line at every barrier and trace the step or narrow door as its own short feature. A step-free route then skips only that stretch. A warning catches a barrier value applied to a line longer than 2 m.
 
@@ -242,7 +272,7 @@ A: On edges, never on whole corridors. Tracers end a line at every barrier and t
 A: The P-shaped corridor (8.1). The data was valid, every test passed, and the graph was connected, so R18 was satisfied. But one junction was missing, which cost a 132 m detour. It surfaced only when a reviewer asked about lines touching *themselves*. When the fix changed the real package's checksum, I traced the change to that one line and measured its routing effect before accepting it.
 
 **Q: How would this scale to the whole campus?**
-A: Each floor is processed independently, with bulk spatial queries per floor. Stable ids and the checksum don't depend on size. What's missing for campus scale is the outdoor network (CX-1, which the tool already reserves `OUTDOOR.gpkg` for), bridge joins, and real stairs and elevators once a second floor per building is traced.
+A: Each floor is processed independently, with bulk spatial queries per floor. Stable ids and the checksum don't depend on size. The outdoor network (CX-1) already covers 150 m around GGBL and Dow; growing it means importing a wider area and footprints for more buildings (VCN-A1, CX-A2). Still missing are bridge joins, and real stairs and elevators once a second floor per building is traced. The IOPE-2 oracle routes every pair of public nodes, so its cost grows with the square of the node count; the CX-1 plan (section 7) measures CI time before limiting it.
 
 **Q: Why Python, and why these libraries?**
 A: GDAL reads GeoPackages and GeoTIFFs, shapely/GEOS do the geometry and spatial indexing, pyproj converts entrance coordinates to latitude and longitude, and SQLite is the app's storage format. All come from conda-forge with exact versions for reproducibility. The tool runs on laptops and in CI, never on the phone.
@@ -259,6 +289,9 @@ A: Build the bridge-chain join, trace stairs and elevators on a second floor, su
 - `space_type`, `entrance_class` and `entry` are placeholders. Only public entrances are traced, so every entrance is routable and `entrance_class` is unused until the next schema change drops it.
 - Stair and elevator edges carry the horizontal distance between landings as `length_m`; the router adds the per-level cost (proposal 4.8.1).
 - Ramps count as not step-free until surveyed.
+- Outdoor `step_free` and `covered` come from OSM tags where present; every other outdoor line was set to `step_free = yes` and `covered = no` by default rather than surveyed line by line, so R1 no longer forces the walk for them.
+- Dow floor 2 has no exterior doors, so Dow is reached from outdoors only through a GGBL entrance and the `DOW2-GGBL1` doorway.
+- Road crossings carry no waiting cost, and footprints exist only for buildings with a floor file.
 
 ---
 
@@ -275,6 +308,7 @@ A: Build the bridge-chain join, trace stairs and elevators on a second floor, su
 - Edges are two-way, except that `exit_only = 1` is from → to only.
 - A normal route uses `access = 'public'`. Step-free routes also need `step_free = 1`. Width-limited routes skip an edge whose `min_clear_width_m` is too small; NULL means not surveyed, not wide.
 - Take a transition's cost from `transition_type`.
+- `outdoor` and `entrance_link` edges, and the junctions between them, have NULL `floor_id` and `level`. `covered = 1` means under a roof.
 - Find rooms by `room_id`; a suite member returns its parent's node. Search through `aliases.alias_key`, normalised the same way (NFKC, lower case, spaces, dots and hyphens removed). Normalisation affects lookup keys only; original room numbers and canonical room IDs are preserved. Ambiguous lookups return all matching room IDs as candidates.
 
 **Draw and announce:**
@@ -282,6 +316,8 @@ A: Build the bridge-chain join, trace stairs and elevators on a second floor, su
 - Turns compare the incoming `end_bearing_deg` with the outgoing `start_bearing_deg`.
 - Announce `take_connector` on the first `connector` edge.
 - Count junction degree without `spur` and `transition` edges.
+- Outdoor edges belong to no floor, so they need their own drawing rule on the floorplan canvas (NAV-3). `buildings.footprint` is a closed counter-clockwise ring, `'x y;x y;…'` in EPSG:32617.
+- Wherever outdoor map data is shown, display `manifest.attribution` (the ODbL requires it).
 
 **Don't rely on** the placeholder columns, or on `node_id` and `edge_id` across map edits (store `room_id` and `entrance_id` instead).
 
@@ -337,6 +373,9 @@ The output ends with the transition, connector and transition edges of `DOW2-GGB
 | Spur | Zero-length edge from an attach node to a room node |
 | Transition | Zero-length edge from an attach node to a connector, entrance or stair landing node; costed by `transition_type` |
 | Doorway join | Two connector points, one per building, joined by one `connector` edge |
-| Target | A node R18 must keep connected: a public room or connector, or an entrance |
+| Target | A node R18 must keep connected: a public room or connector, an entrance, or a node on a public outdoor edge |
+| Outdoor line | A `kind = outdoor` line in `OUTDOOR.gpkg`; joins others only at shared vertices |
+| Entrance link | An outdoor edge ending on an entrance node, tagged `entrance_link` by the build |
+| Footprint | A building outline in `OUTDOOR.gpkg`, written to `buildings.footprint` |
 | Stage gating | Each stage reports everything; the build stops after the first stage with a rejection |
 | MERGE / ATTACH / MAX | The 1 cm / 0.5 m / 1 m tolerances (D6), in `geometry.py` |
