@@ -162,7 +162,8 @@ public struct RouteSearch: Sendable {
         case .outcome(let outcome): return outcome
         case .trip(let trip, let context):
             if reachesGoal(trip) { return .destinationReached }
-            let label = SearchLabel.targeted.first(where: pickedLabels.contains) ?? .standard
+            let picked = SearchLabel.targeted.first(where: pickedLabels.contains) ?? .standard
+            let label = picked == .allIndoor && context.originBuilding == nil ? .standard : picked
             return route(trip, context, constraints, profile: CostProfile(
                 label, originBuilding: context.originBuilding, destinationBuilding: context.destinationBuilding))
         }
