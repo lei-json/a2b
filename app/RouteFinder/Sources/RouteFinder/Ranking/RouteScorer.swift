@@ -21,9 +21,11 @@ public enum RouteScorer {
         weights: EffectiveWeights,
         weather: WeatherContext? = nil
     ) -> Double {
-        // Discomfort is 0 when weather is missing or unavailable (§4.8.11)
-        let discomfort = (weather?.status == .unavailable ? 0.0 : weather?.discomfort) ?? 0.0
-        let effectiveDiscomfort = max(0.0, min(1.0, discomfort))
+        guard candidate.isValid else { return Double.infinity }
+
+        // Discomfort is 0 when weather is missing, stale, or unavailable (§4.7.1, §4.8.11)
+        let rawDiscomfort = weather?.status == .fresh ? (weather?.discomfort ?? 0.0) : 0.0
+        let effectiveDiscomfort = rawDiscomfort.isFinite ? max(0.0, min(1.0, rawDiscomfort)) : 0.0
 
         let outdoorTerm = candidate.outdoorTimeSeconds * weights.outdoorWeight * (1.0 + 2.0 * effectiveDiscomfort)
         let floorTerm = Double(candidate.floorChanges) * weights.floorWeightSeconds
@@ -46,6 +48,8 @@ public enum RouteScorer {
         candidate: RouteCandidate,
         comparedTo other: RouteCandidate
     ) -> Bool {
+        guard candidate.isValid, other.isValid else { return false }
+
         // Other is no worse on all three metrics:
         let noWorseTime = other.timeSeconds <= candidate.timeSeconds
         let noWorseOutdoor = other.outdoorTimeSeconds <= candidate.outdoorTimeSeconds

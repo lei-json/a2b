@@ -38,6 +38,19 @@ public enum RouteRankingEngine {
             isBaseline: true
         )
 
+        // Fail soft immediately if baseline candidate contains corrupted or negative data
+        guard baselineCandidate.isValid else {
+            return fallbackResult(
+                tripId: tripId,
+                baseline: baselineCandidate,
+                score: 0.0,
+                preference: preference,
+                weather: weather,
+                reason: "invalid_baseline",
+                trigger: .none
+            )
+        }
+
         // 1. Evaluate triggers (§4.4.4, §4.8.11)
         let isExplicitFastestPure = preference != nil && preference?.preset == .fastest && !(preference?.hasModifiers ?? false)
 
@@ -99,7 +112,7 @@ public enum RouteRankingEngine {
         let weights = WeightCalculator.compute(preference: effectivePreference, transitEnabled: transitEnabled)
 
         // 2. Candidate Filtering on Alternatives Only (Baseline is exempt, §4.8.11)
-        var survivingAlternatives = alternatives.filter { !$0.isBaseline }
+        var survivingAlternatives = alternatives.filter { !$0.isBaseline && $0.isValid }
 
         // Filter: Outdoor tolerance none
         if weights.outdoorFilter == OutdoorTolerance.none {
@@ -118,11 +131,13 @@ public enum RouteRankingEngine {
         // 3. Score all surviving candidates
         var scoredCandidates: [(candidate: RouteCandidate, score: Double)] = []
         let baselineScore = RouteScorer.calculateScore(candidate: baselineCandidate, weights: weights, weather: weather)
-        scoredCandidates.append((baselineCandidate, baselineScore))
+        scoredCandidates.append((baselineCandidate, baselineScore.isFinite ? baselineScore : 0.0))
 
         for alt in survivingAlternatives {
             let score = RouteScorer.calculateScore(candidate: alt, weights: weights, weather: weather)
-            scoredCandidates.append((alt, score))
+            if score.isFinite {
+                scoredCandidates.append((alt, score))
+            }
         }
 
         // 4. Prune Clearly Inferior Routes (Pareto dominance, RANK-4)
@@ -241,6 +256,79 @@ public enum RouteRankingEngine {
                 )
             }
         }
+    }
+
+    /// High-level asynchronous ranking orchestrator connecting RouteSearch and Ranking (§4.6.5, §4.8.10).
+    ///
+    /// Evaluates triggers: if no preference is set and weather is mild, or if Fastest is selected with no modifiers,
+    /// returns `baselineOnly` immediately without generating alternatives. Otherwise, requests targeted and
+    /// penalty-based alternative routes from `RouteSearch`, scores and prunes them within the 1.5s time budget.
+    public static func rankRoutes(
+        tripId: String,
+        search: RouteSearch,
+        origin: Endpoint,
+        destination: Endpoint,
+        constraints: Constraints = Constraints(),
+        baseline: RoutePath,
+        preference: Preference? = nil,
+        weather: WeatherContext? = nil,
+        transitEnabled: Bool = false,
+        timeoutSeconds: Double = defaultTimeoutSeconds
+    ) async -> RankedResult {
+        let baselineCandidate = RouteCandidate(path: baseline, isBaseline: true)
+
+        // 1. Evaluate triggers without searching (§4.6.5, §4.8.10)
+        let isExplicitFastestPure = preference != nil && preference?.preset == .fastest && !(preference?.hasModifiers ?? false)
+        let isWeatherTriggered = preference == nil && weather?.status == .fresh && (weather?.discomfort ?? 0.0) >= weatherDiscomfortTriggerThreshold
+        let shouldGenerateAlternatives = !isExplicitFastestPure && (preference != nil || isWeatherTriggered)
+
+        guard shouldGenerateAlternatives else {
+            let defaultWeights = WeightCalculator.compute(
+                preference: preference ?? Preference(preset: .fastest),
+                transitEnabled: transitEnabled
+            )
+            let score = RouteScorer.calculateScore(candidate: baselineCandidate, weights: defaultWeights, weather: weather)
+            return fallbackResult(
+                tripId: tripId,
+                baseline: baselineCandidate,
+                score: score.isFinite ? score : 0.0,
+                preference: preference,
+                weather: weather,
+                reason: isExplicitFastestPure ? "fastest_blocks_alternatives" : "no_trigger",
+                trigger: .none
+            )
+        }
+
+        // 2. Formulate AlternativeRequest from preference (§4.8.10)
+        let effectivePref = preference ?? Preference(preset: .balanced, source: .presetButton)
+        let request = AlternativeRequest(
+            allIndoor: effectivePref.preset == .stayIndoors,
+            mostlyOutdoor: true,
+            excludeStairs: effectivePref.fewerFloorChanges,
+            penaltyRounds: 3
+        ) ?? AlternativeRequest()!
+
+        // 3. Generate alternative paths using RouteSearch
+        let alts = search.alternativeRoutes(
+            from: origin,
+            to: destination,
+            constraints: constraints,
+            baseline: baseline,
+            request: request
+        )
+
+        let candidateAlternatives = alts.paths.map { RouteCandidate(path: $0, isBaseline: false) }
+
+        // 4. Run ranking pipeline with strict timeout
+        return await rank(
+            tripId: tripId,
+            baseline: baselineCandidate,
+            alternatives: candidateAlternatives,
+            preference: preference,
+            weather: weather,
+            transitEnabled: transitEnabled,
+            timeoutSeconds: timeoutSeconds
+        )
     }
 
     private static func fallbackResult(

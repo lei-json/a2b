@@ -89,6 +89,29 @@ struct RouteScorerTests {
         #expect(score == 200.0)
     }
 
+    @Test("Stale weather forces discomfort to 0")
+    func testWeatherStaleDiscomfortZero() {
+        let pref = Preference(preset: .balanced)
+        let weights = WeightCalculator.compute(preference: pref)
+
+        let weather = WeatherContext(status: .stale, discomfort: 0.9)
+        let candidate = RouteCandidate(id: "R1", timeSeconds: 100.0, outdoorTimeSeconds: 20.0, floorChanges: 0, stairFloors: 0)
+
+        // Outdoor: 20 * 1.0 * (1 + 0) = 20.0 -> Total: 120.0
+        let score = RouteScorer.calculateScore(candidate: candidate, weights: weights, weather: weather)
+        #expect(score == 120.0)
+    }
+
+    @Test("Corrupted candidate returns infinity")
+    func testCorruptedCandidateReturnsInfinity() {
+        let pref = Preference(preset: .balanced)
+        let weights = WeightCalculator.compute(preference: pref)
+
+        let badCandidate = RouteCandidate(id: "BAD", timeSeconds: Double.nan, outdoorTimeSeconds: 10.0)
+        #expect(!badCandidate.isValid)
+        #expect(RouteScorer.calculateScore(candidate: badCandidate, weights: weights) == Double.infinity)
+    }
+
     @Test("Bus candidate includes bus penalty when present")
     func testBusPenaltyScoring() {
         let pref = Preference(preset: .avoidBus)

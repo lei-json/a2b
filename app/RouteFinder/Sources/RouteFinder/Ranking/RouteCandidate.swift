@@ -27,6 +27,33 @@ public struct RouteCandidate: Identifiable, Equatable, Sendable {
         self.isBus = isBus
         self.isBaseline = isBaseline
     }
+
+    /// Validates that all candidate metrics are finite non-negative values.
+    public var isValid: Bool {
+        timeSeconds.isFinite && timeSeconds >= 0.0 &&
+        outdoorTimeSeconds.isFinite && outdoorTimeSeconds >= 0.0 &&
+        floorChanges >= 0 && stairFloors >= 0
+    }
+
+    /// Convenience initializer mapping from a RoutePath (§4.4.2).
+    public init(
+        path: RoutePath,
+        isBaseline: Bool = false,
+        outdoorTimeSeconds: Double = 0.0,
+        floorChanges: Int = 0,
+        stairFloors: Int = 0,
+        isBus: Bool = false
+    ) {
+        self.init(
+            id: path.pathID,
+            timeSeconds: max(0.0, Double(path.costMS) / 1000.0),
+            outdoorTimeSeconds: max(0.0, outdoorTimeSeconds),
+            floorChanges: max(0, floorChanges),
+            stairFloors: max(0, stairFloors),
+            isBus: isBus,
+            isBaseline: isBaseline
+        )
+    }
 }
 
 /// Status of the ranking process (§4.4.4).

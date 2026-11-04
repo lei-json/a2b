@@ -218,4 +218,63 @@ struct RouteRankingEngineTests {
         #expect(result.options.count == 1)
         #expect(result.options[0].routeId == "BASE")
     }
+
+    // MARK: - Fault Tolerance & Defensive Handling
+
+    @Test("Corrupted baseline candidate falls back to baseline-only")
+    func testInvalidBaselineFallback() {
+        let invalidBaseline = RouteCandidate(id: "BAD", timeSeconds: -50.0, outdoorTimeSeconds: 10.0, isBaseline: true)
+        let pref = Preference(preset: .balanced)
+
+        let result = RouteRankingEngine.rankSync(
+            tripId: "T1",
+            baseline: invalidBaseline,
+            alternatives: [indoorAlt],
+            preference: pref
+        )
+
+        #expect(result.status == .baselineOnly)
+        #expect(result.fallbackReason == "invalid_baseline")
+        #expect(result.options.count == 1)
+        #expect(result.options[0].routeId == "BAD")
+    }
+
+    @Test("Corrupted alternative candidate is discarded without breaking ranking")
+    func testInvalidAlternativeFilteredOut() {
+        let badAlt = RouteCandidate(id: "BAD_ALT", timeSeconds: Double.nan, outdoorTimeSeconds: 10.0)
+        let pref = Preference(preset: .balanced)
+
+        let result = RouteRankingEngine.rankSync(
+            tripId: "T1",
+            baseline: baseline,
+            alternatives: [badAlt, indoorAlt],
+            preference: pref
+        )
+
+        #expect(result.status == .ranked)
+        let ids = result.options.map(\.routeId)
+        #expect(!ids.contains("BAD_ALT"))
+        #expect(ids.contains("BASE"))
+        #expect(ids.contains(indoorAlt.id))
+    }
+
+    @Test("Pareto-dominated alternative is pruned from returned options")
+    func testParetoDominatedAlternativePruned() {
+        let pref = Preference(preset: .balanced)
+        // Alt A: 250s, 30s outdoor, 1 floor
+        let altA = RouteCandidate(id: "ALT_A", timeSeconds: 250.0, outdoorTimeSeconds: 30.0, floorChanges: 1)
+        // Alt B: 260s, 40s outdoor, 2 floors (strictly beaten by Alt A on all 3 metrics)
+        let altB = RouteCandidate(id: "ALT_B", timeSeconds: 260.0, outdoorTimeSeconds: 40.0, floorChanges: 2)
+
+        let result = RouteRankingEngine.rankSync(
+            tripId: "T1",
+            baseline: baseline,
+            alternatives: [altA, altB],
+            preference: pref
+        )
+
+        let ids = result.options.map(\.routeId)
+        #expect(ids.contains("ALT_A"))
+        #expect(!ids.contains("ALT_B"))
+    }
 }
