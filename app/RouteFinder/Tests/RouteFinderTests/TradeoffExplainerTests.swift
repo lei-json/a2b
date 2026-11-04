@@ -86,6 +86,23 @@ struct TradeoffExplainerTests {
         #expect(TradeoffExplainer.explain(candidate: candidate149, fastest: fastestRoute) == "+2 min")
     }
 
+    @Test("Negative time difference reads '-N min'")
+    func testNegativeTimeDifference() {
+        let slowerReference = RouteCandidate(
+            id: "R_SLOW",
+            timeSeconds: 400.0,
+            outdoorTimeSeconds: 120.0,
+            floorChanges: 2
+        )
+        let fasterCandidate = RouteCandidate(
+            id: "R_FAST",
+            timeSeconds: 340.0, // -60s -> -1 min
+            outdoorTimeSeconds: 120.0,
+            floorChanges: 2
+        )
+        #expect(TradeoffExplainer.explain(candidate: fasterCandidate, fastest: slowerReference) == "-1 min")
+    }
+
     // MARK: - Outdoor Portion
 
     @Test("Zero outdoor time reads 'all indoors'")
@@ -168,13 +185,46 @@ struct TradeoffExplainerTests {
 
     @Test("More floor changes reads '+1 floor change' or '+N floor changes'")
     func testMoreFloorChanges() {
-        let moreFloors = RouteCandidate(
-            id: "R_MORE_FLOORS",
+        let oneMore = RouteCandidate(
+            id: "R_ONE_MORE",
             timeSeconds: 360.0, // +1 min
             outdoorTimeSeconds: 120.0,
             floorChanges: 3 // +1 floor change
         )
-        #expect(TradeoffExplainer.explain(candidate: moreFloors, fastest: fastestRoute) == "+1 min, +1 floor change")
+        #expect(TradeoffExplainer.explain(candidate: oneMore, fastest: fastestRoute) == "+1 min, +1 floor change")
+
+        let twoMore = RouteCandidate(
+            id: "R_TWO_MORE",
+            timeSeconds: 360.0, // +1 min
+            outdoorTimeSeconds: 120.0,
+            floorChanges: 4 // +2 floor changes
+        )
+        #expect(TradeoffExplainer.explain(candidate: twoMore, fastest: fastestRoute) == "+1 min, +2 floor changes")
+    }
+
+    // MARK: - Metric Difference Numbers Verification
+
+    @Test("Every number in explanation equals the metric difference from the fastest option")
+    func testEveryNumberEqualsMetricDifference() {
+        // Candidate: +120s time (+2 min), 240s outdoor when fastest has 120s (2 min outside), 0 floors when fastest has 2 (2 fewer floor changes)
+        let candidate = RouteCandidate(
+            id: "R_NUMS",
+            timeSeconds: 420.0,
+            outdoorTimeSeconds: 240.0,
+            floorChanges: 0
+        )
+        let explanation = TradeoffExplainer.explain(candidate: candidate, fastest: fastestRoute)
+        #expect(explanation == "+2 min, 2 min outside, 2 fewer floor changes")
+
+        // Parse all integers from explanation
+        let numbers = explanation
+            .components(separatedBy: CharacterSet.decimalDigits.inverted)
+            .compactMap(Int.init)
+
+        #expect(!numbers.isEmpty)
+        for num in numbers {
+            #expect(num == 2)
+        }
     }
 
     // MARK: - Combined Clauses
