@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import A2B
+@testable import RouteFinder
 
 @Suite("RANK-3 & RANK-4 Route Scorer Tests")
 struct RouteScorerTests {

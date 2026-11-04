@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import A2B
+@testable import RouteFinder
 
 @Suite("RANK-1 Preset Model Tests")
 struct Rank1PresetTests {
