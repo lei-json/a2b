@@ -62,7 +62,27 @@ public func loadPackage(at url: URL) -> Result<MapGraph, MapStoreError> {
                 row throws(MapStoreError) in
                 Landing(vlinkID: try row.string(0), nodeID: try row.int(1), level: try row.real(2))
             },
-            checksum: checksum)
+            checksum: checksum,
+            directory: MapDirectory(
+                buildings: try rows(db, "SELECT building_id, name, footprint, indoor_mapped, destination_node_id FROM buildings ORDER BY building_id") {
+                    row throws(MapStoreError) in
+                    Building(buildingID: try row.string(0), name: try row.string(1), footprint: row.optionalString(2),
+                             indoorMapped: try row.flag(3), destinationNodeID: try row.optionalInt(4))
+                },
+                names: try rows(db, "SELECT name_key, building_id FROM building_names ORDER BY name_key, building_id") {
+                    row throws(MapStoreError) in
+                    BuildingName(key: try row.string(0), buildingID: try row.string(1))
+                },
+                rooms: try rows(db, "SELECT room_id, building_id, floor_id, room_number, node_id, access, suite_parent FROM rooms ORDER BY room_id") {
+                    row throws(MapStoreError) in
+                    Room(roomID: try row.string(0), buildingID: try row.string(1), floorID: try row.string(2),
+                         number: try row.string(3), nodeID: try row.int(4), isPrivate: try row.string(5) == "private",
+                         suiteParent: row.optionalString(6))
+                },
+                aliases: try rows(db, "SELECT alias_key, room_id FROM aliases ORDER BY alias_key, room_id") {
+                    row throws(MapStoreError) in
+                    RoomAlias(key: try row.string(0), roomID: try row.string(1))
+                }), crs: manifest["crs"] ?? "")
     }
 }
 
@@ -135,6 +155,10 @@ struct Row {
         guard let raw = optionalString(column) else { return nil }
         guard let value = T(rawValue: raw) else { throw .malformed("unknown \(T.self) \(raw)") }
         return value
+    }
+
+    func optionalInt(_ column: Int32) throws(MapStoreError) -> Int? {
+        sqlite3_column_type(statement, column) == SQLITE_NULL ? nil : try int(column)
     }
 
     func int(_ column: Int32) throws(MapStoreError) -> Int {
