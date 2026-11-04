@@ -149,12 +149,14 @@ A `length_mm` integer column written by the converter would remove the rounding 
 
 ### Cost profiles
 
-A cost profile changes costs for one search without touching the index. The baseline uses `standard`. The Route Finder builds every other profile itself from RANK-2's `AlternativeRequest`; callers never pass raw profiles. A profile can do only four things. None of them can lower a cost:
+A cost profile changes costs or restricts eligible edges for one search without touching the index. The baseline uses `standard`. The Route Finder builds every other profile itself from RANK-2's `AlternativeRequest`; callers never pass raw profiles. A profile can do only six things. It never lowers an edge cost:
 
 1. **Penalise named edges** by a factor of 1.5, 2.25 or 3.375 (penalty rounds).
 2. **Exclude edge kinds**, limited to `outdoor`, entrance link and `stair`. Excluding spurs or transitions would silently make every room unreachable, so the contract refuses it.
-3. **Scale indoor kinds outside a set of buildings**: corridor, lobby, ramp, stair and elevator edges belonging to no endpoint building cost 4 times as much.
-4. **Add a fixed surcharge to a transition type** ("every connector transition costs 60 s more").
+3. **Exclude uncovered outdoor exposure** for all-indoor searches. Covered outdoor and entrance-link edges remain eligible because they contribute zero outdoor time.
+4. **Scale indoor kinds outside a set of buildings**: corridor, lobby, ramp, stair and elevator edges belonging to no endpoint building cost 4 times as much.
+5. **Restrict building-owned edges** to the origin and destination buildings for mostly-outdoor searches. Outdoor and connector edges without one building owner remain eligible.
+6. **Add a fixed surcharge to a transition type** ("every connector transition costs 60 s more").
 
 Because profiles only raise costs, the heuristic stays a lower bound under every profile, and A\* stays exact. An edge carries at most two factors, its penalty and its building scaling, both whole thousandths. The cost of a step is `ceil(standard cost × penalty × scaling ÷ 1,000,000)`, rounded up once, plus any surcharge. The largest product (3375 × 4000 × an edge cost in milliseconds) stays far inside a 64-bit integer.
 
@@ -256,12 +258,12 @@ The searches run one after another in a fixed order, and only a fixed number of 
 
 | Order | RANK-2 request | Profile | What it changes |
 | --- | --- | --- | --- |
-| 1 | All-indoor | `all-indoor` | Excludes `outdoor` and entrance-link kinds. Skipped when either endpoint is a GPS fix or dropped pin (every node in its set has no floor), since it can never succeed there. A building endpoint is typed `outdoor_point` but its goals are indoors, so all-indoor still runs for it |
-| 2 | Mostly-outdoor | `mostly-outdoor` | Indoor kinds outside the origin and destination buildings cost 4×, and every connector transition costs 60 s more (120 s per crossing, proposed) |
-| 3 | Exclude stairs | `exclude-stairs` | Excludes the `stair` kind (only when the preference asks for fewer floor changes) |
+| 1 | All-indoor | `all-indoor` | Excludes uncovered outdoor exposure, while allowing covered outdoor and entrance-link edges. This lets the search find a zero-outdoor-time route from a GPS fix or dropped pin when the covered network permits it. |
+| 2 | Exclude stairs | `exclude-stairs` | Excludes the `stair` kind (only when the preference asks for fewer floor changes) |
+| 3 | Mostly-outdoor | `mostly-outdoor` | Restricts building-owned edges to the origin and destination buildings, while outdoor and unowned connector edges remain eligible; indoor kinds outside the endpoint buildings cost 4×, and each connector crossing costs 60 s more (120 s per crossing) |
 | 4–6 | Penalty round *k* (up to 3) | `penalty-k` | Each earlier route among the baseline and the kept penalty-round results that used an edge multiplies its cost by 1.5 |
 
-The connector surcharge is what makes mostly-outdoor work on today's map. Dow and GGBL are the only buildings, so "outside the origin and destination buildings" never applies. The crossing itself costs almost nothing to scale: the connector edge is 0 m and each transition only 2.5 s. A fixed surcharge per crossing is what makes walking outside between the two buildings competitive.
+The connector surcharge makes walking outside between connected buildings competitive. The mostly-outdoor building restriction also guarantees that a returned path does not enter a third mapped building.
 
 The contract stays narrow on purpose. A caller can only choose from the searches above; it cannot add edges, lower costs, exclude other kinds or switch off a constraint. So every alternative is valid under the same rules as the baseline, and the Route Finder can promise that without inspecting what RANK-2 asked for. The trip's constraints ride along unchanged, which is how step-free applies to every alternative.
 
@@ -394,6 +396,6 @@ Nothing blocks starting today. Prerequisites: a Mac with Xcode 26 (Swift 6.2 or 
 - **`path_id`:** SHA-256 of the manifest checksum and the half-edge list, computed in `RouteFinder`, never including the profile or constraints, so RANK-2 can drop an alternative that repeats the baseline without dropping a parallel hallway.
 - **Private rooms:** routable only if typed exactly (proposal 4.2.5); those cut off from public space return `private_access_only`. Letting a route use private corridors for its last stretch is a possible later improvement.
 - **Reroutes keep the profile the user picked**, falling back to `standard` when it cannot succeed from the new origin.
-- **Mostly-outdoor** uses a 120 s per-crossing surcharge (proposed), tuned once CX-1 gives real indoor-vs-outdoor pairs.
+- **Mostly-outdoor** uses a 120 s per-crossing surcharge and limits building-owned edges to the origin and destination buildings.
 - **Searches run one after another.** They are small, and running them in parallel would only add result-ordering rules.
 - **Schema version 2** should add `length_mm` and drop `entrance_class`.

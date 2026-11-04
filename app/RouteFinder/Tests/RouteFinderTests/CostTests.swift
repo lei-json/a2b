@@ -36,7 +36,7 @@ func costTableRow(kind: Edge.Kind, type: Edge.TransitionType?, lengthMM: Int, cl
 
 @Test func profileArithmetic() throws {
     let edge = EdgeFacts(edgeID: 1, from: 0, to: 1, kind: .corridor, transitionType: nil, lengthMM: 1301, stepFree: true,
-                         minClearWidthM: nil, building: "DOW", isPublic: true, exitOnly: false, shape: [])
+                         minClearWidthM: nil, covered: true, building: "DOW", isPublic: true, exitOnly: false, shape: [])
     let half = Half(from: 0, to: 1, edge: 0, part: 0, forward: true, lengthMM: 1301, cost: 1001)
     #expect(CostProfile.standard.cost(half, edge) == 1001)
     #expect(CostProfile(label: .penalty(1), penalty: [1500]).cost(half, edge) == 1502)
@@ -46,7 +46,8 @@ func costTableRow(kind: Edge.Kind, type: Edge.TransitionType?, lengthMM: Int, cl
     #expect(CostProfile(label: .mostlyOutdoor, endpointBuildings: ["DOW"]).cost(half, edge) == 1001)
 
     let crossing = EdgeFacts(edgeID: 2, from: 0, to: 1, kind: .transition, transitionType: .connector, lengthMM: 0,
-                             stepFree: true, minClearWidthM: nil, building: nil, isPublic: true, exitOnly: false, shape: [])
+                             stepFree: true, minClearWidthM: nil, covered: true, building: nil, isPublic: true,
+                             exitOnly: false, shape: [])
     let door = Half(from: 0, to: 1, edge: 0, part: 0, forward: true, lengthMM: 0, cost: 2500)
     #expect(CostProfile(label: .mostlyOutdoor, endpointBuildings: [], surcharge: [.connector: 60000]).cost(door, crossing)
         == 62500)

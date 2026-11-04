@@ -164,7 +164,9 @@ func startOnAnExcludedLanding(link: String, to: String, excluded kind: Edge.Kind
 
     let fromOutside = finder.alternativeRoutes(from: Endpoint(x: 16, y: 1), to: destination, constraints: none,
                                                baseline: baseline, request: try #require(AlternativeRequest(allIndoor: true)))
-    #expect(fromOutside == Alternatives(paths: [], baselineLabels: []))
+    #expect(fromOutside.paths.count == 1)
+    #expect(fromOutside.paths[0].labels == [.allIndoor])
+    #expect(fromOutside.paths[0].metrics.outdoorTimeMS == 0)
 }
 
 @Test func rerouteFallsBackToStandardOutdoors() throws {

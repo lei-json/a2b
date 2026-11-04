@@ -55,7 +55,7 @@ public enum SearchLabel: Sendable, Hashable, CustomStringConvertible {
     case penalty(Int)
 
     /// The targeted searches, in the fixed order RANK-2's alternatives run them.
-    static let targeted: [SearchLabel] = [.allIndoor, .mostlyOutdoor, .excludeStairs]
+    static let targeted: [SearchLabel] = [.allIndoor, .excludeStairs, .mostlyOutdoor]
 
     public var description: String {
         switch self {
@@ -80,17 +80,23 @@ struct CostProfile: Sendable {
     /// Thousandths per edge position; empty means no penalties.
     let penalty: [Int]
     let excludedKinds: Set<Edge.Kind>
+    let excludesOutdoorExposure: Bool
+    let restrictedBuildings: Set<String>?
     /// When set, indoor kinds belonging to none of these buildings cost 4 times as much.
     let endpointBuildings: Set<String>?
     let surcharge: [Edge.TransitionType: Int]
 
     init(label: SearchLabel, penalty: [Int] = [], excludedKinds: Set<Edge.Kind> = [],
-         endpointBuildings: Set<String>? = nil, surcharge: [Edge.TransitionType: Int] = [:]) {
+         excludesOutdoorExposure: Bool = false,
+         endpointBuildings: Set<String>? = nil, restrictedBuildings: Set<String>? = nil,
+         surcharge: [Edge.TransitionType: Int] = [:]) {
         precondition(excludedKinds.isSubset(of: Self.excludableKinds),
                      "excluding spurs or transitions would silently make every room unreachable")
         self.label = label
         self.penalty = penalty
         self.excludedKinds = excludedKinds
+        self.excludesOutdoorExposure = excludesOutdoorExposure
+        self.restrictedBuildings = restrictedBuildings
         self.endpointBuildings = endpointBuildings
         self.surcharge = surcharge
     }
@@ -99,9 +105,10 @@ struct CostProfile: Sendable {
     /// a penalty label picked for a reroute means standard costs.
     init(_ label: SearchLabel, originBuilding: String?, destinationBuilding: String?) {
         switch label {
-        case .allIndoor: self.init(label: label, excludedKinds: [.outdoor, .entranceLink])
+        case .allIndoor: self.init(label: label, excludesOutdoorExposure: true)
         case .mostlyOutdoor:
-            self.init(label: label, endpointBuildings: Set([originBuilding, destinationBuilding].compactMap { $0 }),
+            let endpointBuildings = Set([originBuilding, destinationBuilding].compactMap { $0 })
+            self.init(label: label, endpointBuildings: endpointBuildings, restrictedBuildings: endpointBuildings,
                       surcharge: [.connector: 60000])
         case .excludeStairs: self.init(label: label, excludedKinds: [.stair])
         case .standard, .penalty: self = .standard
