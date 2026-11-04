@@ -15,6 +15,7 @@ struct EdgeFacts: Sendable {
     let lengthMM: Int
     let stepFree: Bool
     let minClearWidthM: Double?
+    let covered: Bool
     let building: String?
     let isPublic: Bool
     let exitOnly: Bool
@@ -130,7 +131,7 @@ extension RouteIndex {
                 return EdgeFacts(
                     edgeID: edge.edgeID, from: from, to: to, kind: edge.kind, transitionType: edge.transitionType,
                     lengthMM: max(millimetres(edge.lengthM), chord), stepFree: edge.stepFree,
-                    minClearWidthM: edge.minClearWidthM,
+                    minClearWidthM: edge.minClearWidthM, covered: edge.covered,
                     building: building[from] != nil && building[from] == building[to] ? building[from] : nil,
                     isPublic: edge.access == .public, exitOnly: edge.exitOnly,
                     shape: edge.kind == .outdoor || edge.kind == .entranceLink ? try parseShape(edge) : [])

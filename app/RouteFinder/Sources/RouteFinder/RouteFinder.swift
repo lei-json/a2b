@@ -86,8 +86,19 @@ public struct RoutePath: Sendable, Hashable {
     public let nodeIDs: [Int]
     /// At standard costs, whatever profile found the path.
     public let costMS: Int
+    public let metrics: RouteMetrics
+    let segmentLengthsMM: [Int]
     public internal(set) var labels: [SearchLabel]
     public let pathID: String
+}
+
+/// Path metrics recomputed from standard edge costs, independent of the search profile that found the path.
+public struct RouteMetrics: Sendable, Hashable {
+    public let timeMS: Int
+    public let distanceMM: Int
+    public let outdoorTimeMS: Int
+    public let floorChanges: Int
+    public let buildings: [String]
 }
 
 public struct Alternatives: Sendable, Hashable {
@@ -182,7 +193,7 @@ public struct RouteSearch: Sendable {
             return false
         }
 
-        let requested = [request.allIndoor && !context.floorless, request.mostlyOutdoor, request.excludeStairs]
+        let requested = [request.allIndoor, request.excludeStairs, request.mostlyOutdoor]
         for (label, wanted) in zip(SearchLabel.targeted, requested) where wanted {
             let profile = CostProfile(label, originBuilding: context.originBuilding,
                                       destinationBuilding: context.destinationBuilding)
@@ -233,8 +244,6 @@ public struct RouteSearch: Sendable {
         let originBuilding: String?
         let destinationBuilding: String?
         let isPrivateRoom: Bool
-        /// A GPS fix or dropped pin, where all-indoor can never succeed.
-        let floorless: Bool
     }
 
     enum Resolved {
@@ -282,14 +291,12 @@ public struct RouteSearch: Sendable {
             return .outcome(.samePlace)
         }
 
-        func floorless(_ slots: [Int]) -> Bool { slots.allSatisfy { $0 >= index.count || index.floorID[$0] == nil } }
         return .trip(
             Trip(index: index, overlay: makeOverlay(index, snaps), starts: starts, goals: goals,
                  filter: Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM,
                                 blocked: steppingOff(excluded, from: starts))),
             Context(originBuilding: originBuilding, destinationBuilding: building(destination, goals),
-                    isPrivateRoom: origin.isPrivateRoom || destination.isPrivateRoom,
-                    floorless: floorless(starts) || floorless(goals)))
+                    isPrivateRoom: origin.isPrivateRoom || destination.isPrivateRoom))
     }
 
     /// Excluded edges and every edge touching a landing of an excluded vertical link. Empty when nothing is excluded,
@@ -353,7 +360,27 @@ public struct RouteSearch: Sendable {
         let lines = [index.checksum] + temporary(slots[0])
             + steps.map { "\($0.edgeID) \($0.part) \($0.forward ? "f" : "b")" } + temporary(slots[slots.count - 1])
         let digest = SHA256.hash(data: Array(lines.map { $0 + "\n" }.joined().utf8))
-        return RoutePath(halfEdges: steps, nodeIDs: slots.map(trip.nodeID), costMS: halves.map(\.cost).reduce(0, +),
-                         labels: [label], pathID: hexDigits(digest))
+        var buildings: [String] = []
+        func visit(_ slot: Int) {
+            guard slot < index.count, let building = index.building[slot], buildings.last != building else { return }
+            buildings.append(building)
+        }
+        visit(halves[0].from)
+        for half in halves { visit(half.to) }
+        let metrics = RouteMetrics(
+            timeMS: halves.reduce(0) { $0 + $1.cost },
+            distanceMM: halves.reduce(0) { $0 + $1.lengthMM },
+            outdoorTimeMS: halves.reduce(0) { total, half in
+                let edge = index.edges[half.edge]
+                return total + ((edge.kind == .outdoor || edge.kind == .entranceLink) && !edge.covered ? half.cost : 0)
+            },
+            floorChanges: halves.reduce(0) { total, half in
+                let kind = index.edges[half.edge].kind
+                return total + (kind == .stair || kind == .elevator ? 1 : 0)
+            },
+            buildings: buildings)
+        return RoutePath(halfEdges: steps, nodeIDs: slots.map(trip.nodeID), costMS: metrics.timeMS,
+                         metrics: metrics, segmentLengthsMM: halves.map(\.lengthMM), labels: [label],
+                         pathID: hexDigits(digest))
     }
 }

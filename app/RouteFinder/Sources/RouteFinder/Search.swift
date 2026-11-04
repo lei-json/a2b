@@ -60,7 +60,11 @@ final class Trip: Sendable {
 
     func allows(_ half: Half, _ filter: Filter, _ profile: CostProfile) -> Bool {
         let edge = index.edges[half.edge]
-        return !profile.excludedKinds.contains(edge.kind) && filter.passes(edge, at: half.edge)
+        let buildingAllowed = profile.restrictedBuildings.map { edge.building.map($0.contains) ?? true } ?? true
+        let outdoorExposure = profile.excludesOutdoorExposure
+            && (edge.kind == .outdoor || edge.kind == .entranceLink) && !edge.covered
+        return buildingAllowed && !outdoorExposure && !profile.excludedKinds.contains(edge.kind)
+            && filter.passes(edge, at: half.edge)
     }
 }
 
