@@ -9,6 +9,8 @@ public struct Endpoint: Sendable, Hashable {
         case point(x: Double, y: Double)
     }
 
+    /// IOPE-1 retains its coverage limit through later searches; nil preserves existing routing callers.
+    public let maxSnapDistanceM: Double?
     public let place: Place
     /// The building this endpoint was built for; otherwise the building of its node's floor is used.
     public let building: String?
@@ -16,18 +18,21 @@ public struct Endpoint: Sendable, Hashable {
     public let isPrivateRoom: Bool
 
     public init(node: Int, isPrivateRoom: Bool = false) {
+        maxSnapDistanceM = nil
         place = .nodes(starts: [node], goals: [node])
         building = nil
         self.isPrivateRoom = isPrivateRoom
     }
 
-    public init(x: Double, y: Double) {
+    public init(x: Double, y: Double, maxSnapDistanceM: Double? = nil) {
+        self.maxSnapDistanceM = maxSnapDistanceM
         place = .point(x: x, y: y)
         building = nil
         isPrivateRoom = false
     }
 
     public init(starts: [Int], goals: [Int], building: String?) {
+        maxSnapDistanceM = nil
         place = .nodes(starts: Array(Set(starts)).sorted(), goals: Array(Set(goals)).sorted())
         self.building = building
         isPrivateRoom = false
@@ -329,8 +334,12 @@ public struct RouteSearch: Sendable {
             let slots = ids.compactMap { index.slotOf[$0] }
             return slots.isEmpty || slots.count < ids.count ? nil : .slots(slots)
         case .point(let x, let y):
-            guard let found = snap(index, x: x, y: y, walkable: { filter.passes(index.edges[$0], at: $0) })
-                ?? snap(index, x: x, y: y, walkable: { _ in true }) else { return nil }
+            guard x.isFinite, y.isFinite else { return nil }
+            guard let found = snap(index, x: x, y: y, maxDistanceM: endpoint.maxSnapDistanceM,
+                                   walkable: { filter.passes(index.edges[$0], at: $0) })
+                ?? snap(index, x: x, y: y, maxDistanceM: endpoint.maxSnapDistanceM, walkable: { _ in true }) else {
+                return nil
+            }
             let edge = index.edges[found.edge]
             let (px, py) = (millimetres(found.x), millimetres(found.y))
             return [edge.from, edge.to].first { squaredDistance(px, py, index.xMM[$0], index.yMM[$0]) <= 100 }

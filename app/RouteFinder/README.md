@@ -2,6 +2,8 @@
 
 This Swift package is IOPE-2 route search: it loads the read-only map package built by `tools/convert`, derives a route index from it once, and answers every route request (baseline, reroute, alternatives, walking legs) with one A\* search. This guide explains how it is built and why, so the design can be defended decision by decision. The code's doc comments hold the line-level detail.
 
+**IOPE-1:** The package also loads the existing directory and resolves typed endpoints; see [implementation and remaining map requirements](../../feature_plans/IOPE-1_Endpoint_Resolution_Implementation.md). Building-only resolution is deferred pending verified main entrances. The existing `buildingEndpoint()` API is unchanged.
+
 **References.** "4.8.1"-style numbers are sections of `A2B_Technical_Implementation_Proposal.md` (repo root). The full design, with every rule this guide summarises, is `feature_plans/IOPE-2_Route_Search_Implementation_Proposal.md` (seventh draft, Oct 29). R-rules and the package tables are the converter's; see `tools/convert/README.md`.
 
 ---

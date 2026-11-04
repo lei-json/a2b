@@ -31,6 +31,28 @@ let repositoryRoot = URL(filePath: #filePath).deletingLastPathComponent().append
     #expect(graph.edges.count == count("edges"))
     #expect(graph.floors.count == count("floors"))
     #expect(graph.landings.count == count("vertical_landings"))
+    #expect(graph.directory.rooms.count == count("rooms"))
+    #expect(graph.directory.aliases.count == count("aliases"))
+    #expect(graph.directory.buildings.count == count("buildings"))
+    #expect(graph.directory.names.count == count("building_names"))
+    #expect(graph.crs == "EPSG:32617")
+    let resolver = EndpointResolver(graph: graph, search: try RouteSearch.build(graph).get())
+    for room in graph.directory.rooms {
+        guard case .resolved(let resolved) = resolver.resolve(roomID: room.roomID) else {
+            Issue.record("room did not resolve: \(room.roomID)"); continue
+        }
+        #expect(resolved.room == room)
+        #expect(resolved.endpoint == Endpoint(node: room.nodeID, isPrivateRoom: room.isPrivate))
+    }
+    for alias in graph.directory.aliases {
+        switch resolver.resolve(text: alias.key) {
+        case .resolved(let resolved): #expect(resolved.room?.roomID == alias.roomID)
+        case .candidates(let rooms):
+            let count = graph.directory.aliases.filter { $0.key == alias.key }.count
+            #expect(rooms.contains { $0.roomID == alias.roomID } || count > 8)
+        default: Issue.record("alias did not resolve: \(alias.key)")
+        }
+    }
 }
 
 @Test(arguments: [("UPDATE manifest SET value = '2' WHERE key = 'schema_version'", MapStoreError.schemaTooNew(2)),

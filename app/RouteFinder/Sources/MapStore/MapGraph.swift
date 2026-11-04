@@ -5,13 +5,18 @@ public struct MapGraph: Sendable {
     public let edges: [Edge]
     public let floors: [Floor]
     public let landings: [Landing]
+    public let directory: MapDirectory
+    public let crs: String
     public let checksum: String
 
-    public init(nodes: [Node], edges: [Edge], floors: [Floor], landings: [Landing], checksum: String) {
+    public init(nodes: [Node], edges: [Edge], floors: [Floor], landings: [Landing], checksum: String,
+                directory: MapDirectory = MapDirectory(), crs: String = "EPSG:32617") {
         self.nodes = nodes
         self.edges = edges
         self.floors = floors
         self.landings = landings
+        self.directory = directory
+        self.crs = crs
         self.checksum = checksum
     }
 }

@@ -22,7 +22,10 @@ struct Snap: Sendable {
 
 /// The nearest walkable outdoor edge by perpendicular distance to its shape in millimetres, ties to the lowest
 /// edge_id, so a fix never lands on steps a step-free user cannot use or a path they reported blocked.
-func snap(_ index: RouteIndex, x: Double, y: Double, walkable: (Int) -> Bool) -> Snap? {
+func snap(_ index: RouteIndex, x: Double, y: Double, maxDistanceM: Double? = nil, walkable: (Int) -> Bool) -> Snap? {
+    // Refuse malformed map coordinates before distance conversion to integer millimetres can overflow.
+    guard x.isFinite, y.isFinite, abs(x) <= 100_000_000, abs(y) <= 100_000_000 else { return nil }
+    guard maxDistanceM.map({ $0.isFinite && $0 >= 0 }) ?? true else { return nil }
     var nearest: (distanceMM: Int, snap: Snap)?
     for (position, edge) in index.edges.enumerated()
     where edge.isPublic && (edge.kind == .outdoor || edge.kind == .entranceLink) && walkable(position) {
@@ -32,7 +35,9 @@ func snap(_ index: RouteIndex, x: Double, y: Double, walkable: (Int) -> Bool) ->
             let squared = dx * dx + dy * dy
             let t = squared == 0 ? 0 : min(max(((x - a.x) * dx + (y - a.y) * dy) / squared, 0), 1)
             let (px, py) = (a.x + t * dx, a.y + t * dy)
-            let distanceMM = millimetres(((x - px) * (x - px) + (y - py) * (y - py)).squareRoot())
+            let distanceM = ((x - px) * (x - px) + (y - py) * (y - py)).squareRoot()
+            if let maxDistanceM, distanceM > maxDistanceM { along += squared.squareRoot(); continue }
+            let distanceMM = millimetres(distanceM)
             if distanceMM < nearest?.distanceMM ?? .max {
                 nearest = (distanceMM, Snap(edge: position, offsetM: along + t * squared.squareRoot(), x: px, y: py))
             }
