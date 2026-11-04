@@ -39,16 +39,16 @@ public struct RouteCandidate: Identifiable, Equatable, Sendable {
     public init(
         path: RoutePath,
         isBaseline: Bool = false,
-        outdoorTimeSeconds: Double = 0.0,
-        floorChanges: Int = 0,
+        outdoorTimeSeconds: Double? = nil,
+        floorChanges: Int? = nil,
         stairFloors: Int = 0,
         isBus: Bool = false
     ) {
         self.init(
             id: path.pathID,
             timeSeconds: max(0.0, Double(path.costMS) / 1000.0),
-            outdoorTimeSeconds: max(0.0, outdoorTimeSeconds),
-            floorChanges: max(0, floorChanges),
+            outdoorTimeSeconds: max(0.0, outdoorTimeSeconds ?? (Double(path.metrics.outdoorTimeMS) / 1000.0)),
+            floorChanges: max(0, floorChanges ?? path.metrics.floorChanges),
             stairFloors: max(0, stairFloors),
             isBus: isBus,
             isBaseline: isBaseline

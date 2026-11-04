@@ -178,11 +178,21 @@ public enum RouteRankingEngine {
             finalSelections = (topTwo + [baselineItem]).sorted { $0.score < $1.score }
         }
 
+        let allValidCandidates = [baselineCandidate] + survivingAlternatives
+        let fastestCandidate = allValidCandidates.min(by: { $0.timeSeconds < $1.timeSeconds }) ?? baselineCandidate
+
         let options = finalSelections.map { item in
-            RankedOption(
+            let explanation = TradeoffExplainer.explain(
+                candidate: item.candidate,
+                fastest: fastestCandidate,
+                trigger: trigger,
+                weather: weather
+            )
+            return RankedOption(
                 routeId: item.candidate.id,
                 score: item.score,
-                isBaseline: item.candidate.isBaseline
+                isBaseline: item.candidate.isBaseline,
+                explanation: explanation
             )
         }
 
@@ -340,7 +350,14 @@ public enum RouteRankingEngine {
         reason: String,
         trigger: RankingTrigger
     ) -> RankedResult {
-        RankedResult(
+        let explanation = baseline.isValid ? TradeoffExplainer.explain(
+            candidate: baseline,
+            fastest: baseline,
+            trigger: trigger,
+            weather: weather
+        ) : nil
+
+        return RankedResult(
             tripId: tripId,
             baselineRouteId: baseline.id,
             status: .baselineOnly,
@@ -349,7 +366,8 @@ public enum RouteRankingEngine {
                 RankedOption(
                     routeId: baseline.id,
                     score: score,
-                    isBaseline: true
+                    isBaseline: true,
+                    explanation: explanation
                 )
             ],
             trigger: trigger,
