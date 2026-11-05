@@ -436,6 +436,8 @@ The search already knew how to reroute and how to avoid excluded edges. This wor
 | Gated | `suppressed` | Nothing. It's dropped rather than queued, because a queued position would be stale |
 | Report that needs no reroute | `recorded` | The exclusion is added; the route stays |
 
+**Arrival stays with NAV-6.** A reroute never ends a trip. `plan` sets `destinationPoint` from the baseline's endpoint, and it stays fixed through option changes and reroutes, which aim at it rather than at the original coordinate request. `arrivalGPS`, `indoorArrivalSignal` and `arrive(by: .userArrived)` are the only ways to arrive, and a reroute doesn't restart `arrivalGPS`'s five seconds.
+
 **State afterwards.** A session in `tracking` or `deviated` stays in `tracking` if it kept the old route, or if the new first leg is positioned and the same kind as the current one. Everything else goes to `started`, so a reroute never skips the check that a GPS fix is good enough.
 
 **Options and labels.** `attachOptions` runs after planning, because `alternativeRoutes` needs the baseline path first. Labels are stored per `pathID` and read through `pickedLabels`, never from the active route, because a reroute can fall back to `standard` and would otherwise lose the user's choice. A baseline keeps all-indoor and exclude-stairs but not mostly-outdoor, which ranking requests on every run. After Go, only the baseline's labels apply.
@@ -502,13 +504,13 @@ swift test --filter "NavigationSessionTests|ReroutingTests"
 ### 12.8 Limitations and open items
 
 - **Nothing passes real ranking results to `attachOptions` yet.** `rankRoutes` reduces alternatives to candidates and returns IDs, so the offered paths and `baselineLabels` are lost. The change has no owner, and tests call `alternativeRoutes` directly.
-- **Real "Passage blocked" reports need IOPE-4,** because only instructions map a step to its `edge_span`. Tests use hand-chosen runs of corridor edges.
+- **"Passage blocked" still needs its caller.** A step's edges now come from IOPE-4: `instruction.edgeOccurrences` indexes `path.halfEdges`, so `.edges(step.edgeOccurrences.map { path.halfEdges[$0].edgeID })` is a valid report. Nothing maps `stepIndex` to an instruction yet, so the UI work must pick the step.
 - **The IN half isn't reachable from a session today.** A route stops at its goal, so edges next to the destination's door are always recorded heading toward it, and no recorded direction runs past the door. It's covered by calling `reroute` directly with a crafted `spanTravel`.
 - **A step-free user can get a misleading failure.** The diagnosis runs without the span halves, so if the only way out is a stepped edge in the span, the result is `blockedByExclusions`, even though relaxing step-free would work.
 - **Exclusions stay in memory.** NAV-2 must save them and `spanTravel` by stable traced keys, not edge IDs.
 - **Positioning flags are fixed at planning.** Location turned off mid-trip needs a way to change them, which arrives with NAV-3.
-- **A pin destination can shift.** Excluding the edge under a pin re-snaps the route's end, up to 20 m away, while the stored destination stays put.
-- **A blocked door can still be a building goal,** through its entrance link. The resolver doesn't produce building destinations yet, so CX-A2 must handle this when it adds them.
+- **A pin route's end can shift.** Reroutes aim at the fixed `destinationPoint`, but excluding the edge under it re-snaps the route's end to the nearest usable edge, up to 20 m away, while GPS arrival still measures 15 m from `destinationPoint`. Manual "I've arrived" still works.
+- **A blocked selected entrance needs a replan.** IOPE-1 keeps the entrance it chose, so once that door is excluded every later reroute returns `keptRoute(.unresolvedEndpoint)` rather than choosing another door. The route ends outside the door, so the report itself is only `recorded`. Cancelling and replanning picks another one. The connector-inclusive `buildingEndpoint()` isn't protected this way, and a route can still end at a door through its entrance link when that door's transition is excluded, but IOPE-1 doesn't use it.
 
 ---
 

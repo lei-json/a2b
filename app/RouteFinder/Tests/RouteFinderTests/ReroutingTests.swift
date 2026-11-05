@@ -1121,3 +1121,66 @@ private func roomsOnRealRoute(_ graph: MapGraph, _ search: RouteSearch) throws -
     #expect(try stepFreeOnly.relaxConstraint(.minWidth, origin: from, now: at(0), search: search).route != nil)
     #expect(stepFreeOnly.constraints == Constraints(stepFree: true))
 }
+
+// MARK: - With NAV-6, IOPE-1 buildings and IOPE-4
+
+/// 19.9 m off the path, the original request can't reach another edge within 20 m once edge 18 is excluded, so re-snapping
+/// it would land back on the excluded edge. The fixed arrival point is only 4 m from one.
+@Test func rerouteAimsAtTheFixedArrivalPointNotTheOriginalRequest() throws {
+    let (_, search) = try newTestGraph()
+    let requested = gps(16, 19.9)
+    var session = try plan(search, from: room(13), to: requested)
+    try session.start()
+    #expect(session.destinationPoint == MapPoint(x: 16, y: 0))
+    let route = try #require(try session.reportUnavailable(.edges([18]), origin: room(1), now: at(0), search: search).route)
+    #expect(!edgeIDs(route).contains(18))
+    #expect(route.path.destinationPoint == MapPoint(x: 12, y: 0))
+    #expect(session.destination == requested)
+    #expect(session.destinationPoint == MapPoint(x: 16, y: 0))
+}
+
+/// IOPE-1 keeps the entrance it selected, so a blocked door fails every later search rather than choosing another door.
+/// The route ends outside the door, so reporting it doesn't mark the route blocked. Replanning is the recovery.
+@Test func aReportedSelectedEntranceIsNeverRoutedTo() throws {
+    let (graph, search) = try newTestGraph()
+    let resolver = EndpointResolver(graph: graph, search: search)
+    let origin = gps(24, 1)
+    guard case .resolved(let building) = resolver.resolve(buildingID: "B", from: origin.endpoint) else {
+        Issue.record("building B didn't resolve"); return
+    }
+    let door = try #require(building.endpoint.entranceEdgeID)
+    var session = try plan(search, from: origin, to: building, positioning: withGPS)
+    try session.start()
+    #expect(try session.reportUnavailable(.edges([door]), origin: origin, now: at(0), search: search) == .recorded)
+    #expect(!session.activeRouteBlocked)
+    #expect(try session.rerouteFromHere(origin: gps(17, 1), now: at(1), search: search) == .keptRoute(.unresolvedEndpoint))
+    #expect(session.routeHistory.count == 1)
+    #expect(session.destination == building)
+    try session.cancel()
+    #expect(session.state == .ended)
+    // Replanning picks another door, or none, under the new trip's own exclusions.
+    let filtered = Constraints(excludedEdges: [door])
+    if case .resolved(let replanned) = resolver.resolve(buildingID: "B", from: origin.endpoint, constraints: filtered) {
+        #expect(replanned.endpoint.entranceEdgeID != door)
+    }
+}
+
+/// IOPE-4's `edgeOccurrences` is the step-to-edges mapping real "Passage blocked" reports need.
+@Test func anInstructionStepMakesAPassageBlockedReport() throws {
+    let (graph, search) = try loadFinder("A2B_PACKAGE")
+    var session = try plan(search, from: room(try graph.node("GGBL-1640")), to: room(try graph.node("DOW-2029")))
+    try session.start()
+    let path = session.activeRoute.path
+    let step = try #require(InstructionSynthesizer.instructions(for: path, in: graph).first { step in
+        step.edgeOccurrences.count >= 2 && step.edgeOccurrences.allSatisfy { occurrence in
+            (try? graph.edge(path.halfEdges[occurrence].edgeID).kind) == .corridor
+        }
+    })
+    let halves = step.edgeOccurrences.map { path.halfEdges[$0] }
+    #expect(try session.reportUnavailable(.edges(halves.map(\.edgeID)), origin: nil, now: at(0), search: search) == .keptRoute(.noKnownOrigin))
+    #expect(session.activeRouteBlocked)
+    for half in halves {
+        #expect(session.constraints.excludedEdges.contains(half.edgeID))
+        #expect(session.spanTravel[half.edgeID] == half.forward)
+    }
+}

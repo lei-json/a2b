@@ -414,6 +414,13 @@ public struct NavigationSession: Sendable {
 
     private var isGuiding: Bool { [.started, .tracking, .deviated].contains(state) }
 
+    /// A coordinate request can be up to 20 m off the network, so re-snapping it could end a reroute beyond the arrival
+    /// radius. Reroutes aim at the fixed arrival point instead; a room or selected entrance is already exact.
+    private var routingDestination: Endpoint {
+        guard case .point = destination.endpoint.place else { return destination.endpoint }
+        return Endpoint(x: destinationPoint.x, y: destinationPoint.y, maxSnapDistanceM: destination.endpoint.maxSnapDistanceM)
+    }
+
     private static func requiresPositioning(_ leg: Leg) -> Bool {
         switch leg {
         case .outdoor(let enabled): enabled
@@ -468,7 +475,7 @@ public struct NavigationSession: Sendable {
         lastRerouteAt = now
         let kept: State = prior == .started ? .started : .tracking
         let failure: RerouteFailure
-        switch search.reroute(from: origin, to: destination.endpoint, constraints: requested,
+        switch search.reroute(from: origin, to: routingDestination, constraints: requested,
                               pickedLabels: pickedLabels, spanTravel: spanTravel) {
         case .path(let path):
             let route = search.makeRoute(path, tripID: id, role: .reroute, origin: origin,

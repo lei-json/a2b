@@ -1,6 +1,6 @@
 # IOPE-A2 + IOPE-A3 Rerouting and Trip Exclusions: Implementation Proposal
 
-Draft 6 · Nov 5, 2026
+Draft 6 · Nov 5, 2026 · implemented on `feature/iope-a2-a3-rerouting`; see [As built](#as-built) for what changed
 
 ## Summary
 
@@ -350,19 +350,19 @@ This covers multi-edge reports, GPS origins, picked rooms and a destination door
 - **`Trip.allows`:** the span rule must waive only the exclusion check. If it short-circuits `filter.passes`, a step-free user could be sent down a stepped edge.
 - **Order in `route()`:** the targeted profile, then `standard`, then `standard` with span halves, then the existing failure diagnosis. The diagnosis stays last, so `blockedByExclusions` means the span rule was tried too.
 - **`reachesGoal`** goes through `allows` too, and should see the span halves. That's correct: a destination within 5 m along a walk-out is still reachable.
-- **Testing the resolver path:** `ResolvedEndpoint`'s initializer is internal, so tests outside the real map can use it, but that skips `resolve(reroutePoint:)`. The new test graph below covers that gap.
+- **Testing the resolver path:** `ResolvedEndpoint`'s initializer lets tests build an origin directly, but that skips `resolve(reroutePoint:)`. The new test graph below covers that gap.
 
 ## Assumptions and known limitations
 
 - **One map per process.** `search` is passed per call and is assumed to match the session's routes. Only NAV-2's restore could break this, and it already discards routes on a version change.
 - **Positioning flags** are fixed at planning for now. Location turned off mid-trip needs a way to change them, which arrives with NAV-3.
-- **A pin destination can shift.** Excluding the edge under a pin re-snaps the route's end, up to 20 m away, while GPS arrival uses 15 m. It takes a blockage on the destination's own edge, and manual "I've arrived" still works. The session's stored destination doesn't change.
-- **A blocked door can still be a building goal.** A route can end at a door through its entrance link when that door's transition is excluded. The resolver doesn't produce building destinations yet, so CX-A2 must handle this when it adds them.
+- **A pin route's end can shift.** Reroutes aim at the fixed `destinationPoint`, but excluding the edge under it re-snaps the route's end, up to 20 m away, while GPS arrival uses 15 m. It takes a blockage on the destination's own edge, and manual "I've arrived" still works. The session's stored destination doesn't change.
+- **A blocked door can still be a building goal, for `buildingEndpoint()` only.** A route can end at a door through its entrance link when that door's transition is excluded. IOPE-1's building resolution doesn't use it: a selected entrance is rechecked on every search, so excluding it returns `keptRoute(.unresolvedEndpoint)` until the user replans.
 - **GPS origins can snap to a nearby edge** within the 20 m limit when their own edge is excluded. This is the existing snap tolerance, typically about 5 m.
 
 ## Dependencies
 
-- **IOPE-4 for `edge_span`.** Real Passage blocked reports need a step-to-edges mapping that only instructions provide, and `stepIndex` currently maps to nothing. This work accepts edges and tests with hand-chosen runs of corridor edges.
+- **IOPE-4 for `edge_span`.** Real Passage blocked reports need a step-to-edges mapping that only instructions provide. IOPE-4 has landed, and `RouteInstruction.edgeOccurrences` provides it, but `stepIndex` still maps to nothing, so the caller has to pick the step.
 - **NAV-3** must follow the contract above.
 - **Planning wiring.** Planning must go through `rankRoutes`, not `rankedRoutes`, which hard-codes `allIndoor: true` and would force an all-indoor profile onto any baseline that happens to be indoor. `rankRoutes` also needs a change: it reduces alternatives to `RouteCandidate` values and returns IDs, so both the offered paths and `Alternatives.baselineLabels` are lost. This work defines the contract and tests it by calling `alternativeRoutes` directly. The change isn't part of this work and has no owner yet, and until it lands, nothing passes real ranking results to `attachOptions`.
 
@@ -429,6 +429,18 @@ All of these need a map, because sessions are now built from a real search. "New
 | Pin destination | Excluding the edge under a pin leaves the session's stored destination unchanged | New test graph |
 
 Elevator out needs a try on the real map once those floors are traced. The stationary-user test (exactly one reroute) belongs with NAV-3, because it exercises the deviation metric.
+
+## As built
+
+Where the code differs from the sections above, or from what they assumed at the time:
+
+- **`attachOptions` also takes `search`,** because building an alternative's `Route` needs its first edge's kind, which `RoutePath` doesn't carry.
+- **`requestReroute`, `rerouteSucceeded` and `rerouteFailed` were removed,** not made private. Their steps live in the one private `reroute`.
+- **`arrive(by:)` accepts only `userArrived`,** from NAV-6. `arrivalGPS` and `indoorArrivalSignal` validate automatic evidence before recording `arrivalRule`, and `paused → arrived` is allowed for a manual tap.
+- **`plan` carries NAV-6's inputs.** It sets `destinationPoint` from the baseline's `RoutePath.destinationPoint` and takes an optional `indoorPositioningMode`. That mode and `Positioning.indoor` stay separate for now: the mode can change mid-trip, while the flags are fixed at planning.
+- **Reroutes aim at `destinationPoint` for a coordinate destination,** not the original request, as 4.8.14 requires.
+- **`finishArrival` is guarded to `arrived`,** because the transition table now lets `cancel` end an active trip through the same `→ ended` move.
+- **`DOW2-GGBL1` is still the only link between the real map's buildings,** so the connector test holds, but Dow's lack of an entrance is a tracing fact that may change.
 
 ## Out of scope
 
