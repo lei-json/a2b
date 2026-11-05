@@ -202,10 +202,12 @@ public struct RouteSearch: Sendable {
 
     /// Keeps the profile of the option the user picked, falling back to `standard` when it cannot succeed from the
     /// new origin. Every `same_place` case reports destinationReached: already at a goal, or already inside the
-    /// destination building. NAV-6 still owns arrival validation.
-    public func reroute(from origin: Endpoint, to destination: Endpoint, constraints: Constraints,
-                        pickedLabels: [SearchLabel]) -> Outcome {
-        switch resolve(origin, destination, constraints) {
+    /// destination building. NAV-6 still owns arrival validation. Internal, because only `NavigationSession` may ask for
+    /// a reroute. `spanTravel` is the direction of travel, by edge ID, on the excluded edges the user was walking when
+    /// they reported them.
+    func reroute(from origin: Endpoint, to destination: Endpoint, constraints: Constraints,
+                 pickedLabels: [SearchLabel], spanTravel: [Int: Bool] = [:]) -> Outcome {
+        switch resolve(origin, destination, constraints, spanTravel: spanTravel) {
         case .outcome(.samePlace): return .destinationReached
         case .outcome(let outcome): return outcome
         case .trip(let trip, let context):
@@ -275,6 +277,11 @@ public struct RouteSearch: Sendable {
         if profile.label != .standard, let halves = search(trip, trip.filter, .standard) {
             return .path(makePath(trip, halves, label: .standard))
         }
+        // Last resort, so someone at a span's boundary with a clean route isn't sent back through the blockage just
+        // because that is cheaper. Before the diagnosis, so `blockedByExclusions` means this was tried too.
+        if let spanFilter = trip.spanFilter, let halves = search(trip, spanFilter, .standard) {
+            return .path(makePath(trip, halves, label: .standard))
+        }
         func finds(_ filter: Filter) -> Bool { search(trip, filter, .standard) != nil }
         if constraints.isConstrained, finds(trip.filter.relaxing(stepFree: true, minWidth: true)) {
             guard constraints.stepFree, constraints.minWidthM != nil else {
@@ -308,7 +315,8 @@ public struct RouteSearch: Sendable {
 
     /// Turns a request into slots and rules, and settles every answer that needs no search: `unresolved_endpoint` and
     /// all three `same_place` cases.
-    func resolve(_ origin: Endpoint, _ destination: Endpoint, _ constraints: Constraints) -> Resolved {
+    func resolve(_ origin: Endpoint, _ destination: Endpoint, _ constraints: Constraints,
+                 spanTravel: [Int: Bool] = [:]) -> Resolved {
         let excluded = exclusionMask(constraints)
         let snapFilter = Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM, blocked: excluded)
         guard let originAt = locate(origin, starts: true, snapFilter),
@@ -347,12 +355,118 @@ public struct RouteSearch: Sendable {
         }
         if starts.contains(where: goals.contains) || pointsCoincide { return .outcome(.samePlace) }
 
+        let filter = Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM,
+                            blocked: steppingOff(excluded, from: starts))
+        let trip = Trip(index: index, overlay: makeOverlay(index, snaps), starts: starts, goals: goals, filter: filter)
+        let halves = spanHalves(trip, spanTravel)
+        var spanFilter = filter
+        spanFilter.spanHalves = halves
         return .trip(
-            Trip(index: index, overlay: makeOverlay(index, snaps), starts: starts, goals: goals,
-                 filter: Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM,
-                                blocked: steppingOff(excluded, from: starts))),
+            halves.isEmpty ? trip : Trip(index: index, overlay: trip.overlay, starts: starts, goals: goals,
+                                         filter: filter, spanFilter: spanFilter),
             Context(originBuilding: originBuilding, destinationBuilding: building(destination, goals),
                     isPrivateRoom: origin.isPrivateRoom || destination.isPrivateRoom))
+    }
+
+    /// Corridors are cut at every attach node, so excluding a span usually traps its room doors, and a GPS origin on a
+    /// blocked edge looks trapped too. The blockage could be anywhere in the span, but the way the user came is known
+    /// to be passable, so against the recorded direction an excluded edge opens only from the origin back to where the
+    /// span began, and from the far end to the destination's door. Walking only from those two ends means a route from
+    /// elsewhere can't enter the span and cross it. A room starts by crossing its spur, which is never excluded.
+    func spanHalves(_ trip: Trip, _ spanTravel: [Int: Bool]) -> Set<Half> {
+        guard !spanTravel.isEmpty, !trip.filter.blocked.isEmpty else { return [] }
+        func recordedForward(_ half: Half) -> Bool? {
+            trip.filter.blocked[half.edge] ? spanTravel[index.edges[half.edge].edgeID] : nil
+        }
+        var open: Set<Half> = []
+        func walk(from ends: [Int], step: (Half, Bool) -> Half?) {
+            var seen = Set(ends)
+            for end in ends where end < index.count && index.kind[end] == .room {
+                index.outgoing(end).forEach { seen.insert($0.to) }
+            }
+            var pending = Array(seen)
+            while let slot = pending.popLast() {
+                trip.forEachOutgoing(slot) { half in
+                    guard let forward = recordedForward(half), let passable = step(half, forward) else { return }
+                    open.insert(passable)
+                    if seen.insert(half.to).inserted { pending.append(half.to) }
+                }
+            }
+        }
+        walk(from: trip.starts) { half, forward in half.forward != forward ? half : nil }
+        // Walking back from the goal along travel opens the opposite half, which an exit-only edge doesn't have.
+        walk(from: trip.goals) { half, forward in
+            guard half.forward == forward else { return nil }
+            var opposite: Half?
+            trip.forEachOutgoing(half.to) {
+                if $0.edge == half.edge, $0.part == half.part, $0.forward != half.forward { opposite = $0 }
+            }
+            return opposite
+        }
+        return open
+    }
+
+    /// Callers needn't know the difference between kinds, so a report expands by what each edge is. Unknown IDs throw,
+    /// because `exclusionMask` silently ignores them. A vertical link comes back whole, since excluding one flight of
+    /// an elevator just rides it via another stop at the same cost.
+    func expand(_ report: NavigationSession.UnavailableReport) throws(NavigationSession.SessionError) -> Constraints {
+        func edgeIDs(ofReference reference: String) -> [Int] {
+            index.refOf.indices.filter { index.refOf[$0] == reference }.map { index.edges[$0].edgeID }
+        }
+        switch report {
+        case .reference(let reference):
+            if index.landings[reference] != nil { return Constraints(excludedVerticalLinks: [reference]) }
+            let edges = edgeIDs(ofReference: reference)
+            guard !edges.isEmpty else { throw .unknownElement }
+            return Constraints(excludedEdges: edges)
+        case .edges(let edgeIDsReported):
+            var edges: [Int] = [], links: [String] = []
+            for edgeID in edgeIDsReported {
+                guard let position = index.edgeOf[edgeID] else { throw .unknownElement }
+                let (edge, reference) = (index.edges[position], index.refOf[position])
+                switch (edge.kind, edge.transitionType) {
+                case (.spur, _): continue
+                case (.stair, _), (.elevator, _), (.ramp, _), (_, .stair), (_, .elevator), (_, .ramp):
+                    if let reference, index.landings[reference] != nil { links.append(reference) } else { edges.append(edgeID) }
+                case (.connector, _), (_, .connector):
+                    edges += reference.map(edgeIDs(ofReference:)) ?? [edgeID]
+                default: edges.append(edgeID)
+                }
+            }
+            guard !edges.isEmpty || !links.isEmpty else { throw .emptyReport }
+            return Constraints(excludedEdges: edges, excludedVerticalLinks: links)
+        }
+    }
+
+    /// The inside node is the `from` end of an entrance's transition edge.
+    func entranceInsideNode(_ entranceID: String) throws(NavigationSession.SessionError) -> Int {
+        let named = index.refOf.indices.filter { index.refOf[$0] == entranceID }.map { index.edges[$0] }
+        guard !named.isEmpty || index.landings[entranceID] != nil else { throw .unknownElement }
+        guard let door = named.first(where: { $0.transitionType == .entrance }) else { throw .notAnEntrance }
+        guard !door.exitOnly else { throw .exitOnlyEntrance }
+        return index.nodeIDs[door.from]
+    }
+
+    /// True when the path touches what `element` excludes.
+    func uses(_ path: RoutePath, _ element: Constraints) -> Bool {
+        let excluded = exclusionMask(element)
+        return !excluded.isEmpty && path.halfEdges.contains { half in index.edgeOf[half.edgeID].map { excluded[$0] } ?? false }
+    }
+
+    /// Which way the path walks each individually reported edge. Vertical links and connectors get no direction, so
+    /// nobody is ever walked out through a reported elevator, stair, ramp or connector.
+    func travelDirections(on path: RoutePath, _ reported: Constraints) -> [Int: Bool] {
+        let excluded = Set(reported.excludedEdges)
+        var directions: [Int: Bool] = [:]
+        for half in path.halfEdges where excluded.contains(half.edgeID) && directions[half.edgeID] == nil {
+            guard let edge = index.edgeOf[half.edgeID].map({ index.edges[$0] }) else { continue }
+            switch (edge.kind, edge.transitionType) {
+            case (.corridor, _), (.lobby, _), (.outdoor, _), (.entranceLink, _), (_, .entrance):
+                directions[half.edgeID] = half.forward
+            default: break
+            }
+        }
+        return directions
     }
 
     /// Excluded edges and every edge touching a landing of an excluded vertical link. Empty when nothing is excluded,

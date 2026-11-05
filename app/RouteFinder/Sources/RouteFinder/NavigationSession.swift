@@ -1,6 +1,9 @@
 import Foundation
 
-/// The navigation lifecycle, isolated from UI and platform location APIs.
+/// The navigation lifecycle, isolated from UI and platform location APIs. The only module that can ask for a reroute.
+/// Each reroute runs request, search and install in one synchronous mutating call, so an immediate switch needs no
+/// waiting state; `rerouting` is logged but nothing outside the call can observe it. Time is passed in as `now`, so the
+/// 10 s and 60 s rules can be tested without a clock.
 public struct NavigationSession: Sendable {
     public enum State: String, Sendable, CaseIterable {
         case planned, started, tracking, deviated, rerouting, paused, arrived, ended
@@ -9,6 +12,22 @@ public struct NavigationSession: Sendable {
     public enum Leg: Sendable, Equatable {
         case outdoor(positioningEnabled: Bool)
         case indoor(positioningEnabled: Bool)
+    }
+
+    /// What `advanceLeg` accepts, so a caller can't contradict the session's positioning flags.
+    public enum LegKind: Sendable {
+        case outdoor, indoor
+    }
+
+    /// Outdoor is false in the skeletal product and true with NAV-3; indoor is false until Stretch Goal 2.
+    public struct Positioning: Sendable, Equatable {
+        public let outdoor: Bool
+        public let indoor: Bool
+
+        public init(outdoor: Bool, indoor: Bool) {
+            self.outdoor = outdoor
+            self.indoor = indoor
+        }
     }
 
     public enum IndoorPositioningMode: Sendable {
@@ -23,8 +42,8 @@ public struct NavigationSession: Sendable {
     public enum Trigger: String, Sendable {
         case plan, selectOption, go, gpsAccurate, indoorPositionConfident
         case stepAdvanced, legEnded, offRouteConfirmed, backOnRoute, rerouteRequested
-        case rerouteSucceeded, rerouteFailed, appSuspended, resumed, arrivalRule
-        case userArrived, arrivalScreenDismissed, cancelled
+        case rerouteSucceeded, rerouteFailed, rerouteDestinationReached, unavailableReported, constraintRelaxed
+        case appSuspended, resumed, arrivalRule, userArrived, arrivalScreenDismissed, cancelled
     }
 
     public struct Event: Sendable, Equatable {
@@ -33,13 +52,53 @@ public struct NavigationSession: Sendable {
         public let trigger: Trigger
     }
 
+    /// A throw means the caller made a mistake and nothing changed; a `RerouteResult` means the trip reached an
+    /// outcome, even a failed one.
     public enum SessionError: Error, Equatable {
         case invalidTransition(State, State)
         case invalidOperation
         case unknownOption
         case inaccurateFix
+        case unknownElement
+        case emptyReport
+        case notAnEntrance
+        case exitOnlyEntrance
+        case constraintNotSet
+        case notAnOutdoorOrigin
     }
 
+    /// `Outcome` isn't an `Error`, so `plan` wraps whatever `baselineRoute` answered.
+    public struct PlanFailure: Error, Equatable {
+        public let outcome: Outcome
+    }
+
+    public enum RerouteFailure: Sendable, Hashable {
+        case noRouteUnderConstraints([Relaxation])
+        case noRoute
+        case privateAccessOnly
+        case unresolvedEndpoint
+        case blockedByExclusions
+        case noKnownOrigin
+    }
+
+    public enum RerouteResult: Sendable, Hashable {
+        case switched(Route)
+        case atDestination
+        case suppressed
+        case recorded
+        case keptRoute(RerouteFailure)
+    }
+
+    /// Edges, as "Passage blocked" names them, or a vertical link, connector or entrance by its reference ID.
+    public enum UnavailableReport: Sendable, Hashable {
+        case edges([Int])
+        case reference(String)
+    }
+
+    static let holdDuration: TimeInterval = 60
+    static let rerouteInterval: TimeInterval = 10
+
+    public let id: UUID
     /// Retains the IOPE-1 request; coordinate requests can differ from the routed endpoint.
     public let destination: ResolvedEndpoint
     public let destinationPoint: MapPoint
@@ -47,47 +106,103 @@ public struct NavigationSession: Sendable {
     public private(set) var arrivalResult: ArrivalResult?
     private var arrivalStartedAt: TimeInterval?
     private var lastGPSAt: TimeInterval?
-
-    public let id: UUID
     public private(set) var state: State = .planned
     public private(set) var leg: Leg
-    public private(set) var routeID: String
-    public private(set) var routeHistory: [String]
+    /// Exclusions accumulate here and last the trip; only a successful `relaxConstraint` drops anything.
+    public private(set) var constraints: Constraints
+    public private(set) var activeRoute: Route
+    public private(set) var routeHistory: [Route]
+    /// The baseline first; it is never discarded and stays selectable.
+    public private(set) var options: [Route]
+    /// Effective labels by `pathID`, because a route record never changes and a late result can still add labels.
+    public private(set) var optionLabels: [String: [SearchLabel]]
+    /// Stays set after a reroute replaces the active route. A reroute can fall back to `standard`, so reading the
+    /// active route's labels would lose the user's choice after one fallback.
+    public private(set) var selectedPathID: String
     public private(set) var stepIndex = 0
     public private(set) var events: [Event] = []
-    public private(set) var rerouteHold = false
-    private let options: Set<String>
+    /// A date rather than a flag, because a flag can't expire.
+    public private(set) var holdUntil: Date?
+    public private(set) var lastRerouteFailure: RerouteFailure?
+    /// Keeps a known-blocked route visible and retried after its hold ends.
+    public private(set) var activeRouteBlocked = false
+    public private(set) var lastRerouteAt: Date?
+    /// Direction of travel by edge ID, for walking out of a blocked span. The first recorded direction stays, because
+    /// re-reporting while walking out would otherwise flip it and block the way out.
+    public private(set) var spanTravel: [Int: Bool] = [:]
+    private let positioning: Positioning
     private var pausedState: State?
 
-    /// Planning takes routingDestination from the planned RoutePath.destinationPoint, without snapping again.
-    public init(id: UUID = UUID(), baselineRouteID: String, options: Set<String> = [], firstLeg: Leg,
-                destination: ResolvedEndpoint, routingDestination: MapPoint,
-                indoorPositioningMode: IndoorPositioningMode = .manual) throws {
-        guard routingDestination.x.isFinite, routingDestination.y.isFinite else {
-            throw SessionError.invalidOperation
-        }
-        self.destination = destination
-        destinationPoint = routingDestination
+    /// Exclusions passed in are ignored, so nothing can carry over from an earlier trip. Starts no sensors. The arrival
+    /// point comes from the planned route without snapping again, and stays fixed through option changes and rerouting.
+    public static func plan(origin: ResolvedEndpoint, destination: ResolvedEndpoint, constraints: Constraints,
+                            positioning: Positioning, search: RouteSearch, now: Date,
+                            indoorPositioningMode: IndoorPositioningMode = .manual) -> Result<NavigationSession, PlanFailure> {
+        let hardRules = Constraints(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM)
+        let outcome = search.baselineRoute(from: origin.endpoint, to: destination.endpoint, constraints: hardRules)
+        guard case .path(let path) = outcome else { return .failure(PlanFailure(outcome: outcome)) }
+        let id = UUID()
+        let baseline = search.makeRoute(path, tripID: id, role: .baseline, origin: origin.endpoint, now: now)
+        return .success(NavigationSession(id: id, destination: destination, constraints: hardRules,
+                                          positioning: positioning, baseline: baseline,
+                                          indoorPositioningMode: indoorPositioningMode))
+    }
+
+    private init(id: UUID, destination: ResolvedEndpoint, constraints: Constraints, positioning: Positioning,
+                 baseline: Route, indoorPositioningMode: IndoorPositioningMode) {
+        destinationPoint = baseline.path.destinationPoint
         self.indoorPositioningMode = indoorPositioningMode
         self.id = id
-        routeID = baselineRouteID
-        routeHistory = [baselineRouteID]
-        self.options = options.union([baselineRouteID])
-        leg = firstLeg
+        self.destination = destination
+        self.constraints = constraints
+        self.positioning = positioning
+        activeRoute = baseline
+        routeHistory = [baseline]
+        options = [baseline]
+        optionLabels = [baseline.path.pathID: baseline.path.labels]
+        selectedPathID = baseline.path.pathID
+        leg = Self.firstLeg(of: baseline, positioning)
         events = [Event(from: .planned, to: .planned, trigger: .plan)]
     }
 
     public var positioningRuns: Bool {
-        guard [.started, .tracking, .deviated, .rerouting].contains(state) else { return false }
-        return legRequiresPositioning
+        guard [.started, .tracking, .deviated].contains(state) else { return false }
+        return Self.requiresPositioning(leg)
     }
 
-    public mutating func selectOption(_ option: String) throws {
+    /// The labels of the option the user picked, which every reroute keeps asking for.
+    public var pickedLabels: [SearchLabel] { optionLabels[selectedPathID] ?? [] }
+
+    public func isHeld(at now: Date) -> Bool { holdUntil.map { now < $0 } ?? false }
+
+    /// Ranking's result, in a second step because `alternativeRoutes` needs the baseline path first. `rankRoutes` is
+    /// async, so a late result isn't a caller mistake: after Go only the baseline's labels apply, and in `arrived` or
+    /// `ended` it does nothing. A baseline keeps all-indoor and exclude-stairs but not mostly-outdoor, because ranking
+    /// requests those two only when the user asks, while it requests mostly-outdoor on every run.
+    public mutating func attachOptions(offeredPaths: [RoutePath], baselineLabels: [SearchLabel], now: Date,
+                                       search: RouteSearch) {
+        precondition(offeredPaths.count <= 3, "ranking offers at most 3 options")
+        guard ![.arrived, .ended].contains(state) else { return }
+        let baseline = options[0]
+        optionLabels[baseline.path.pathID] = baseline.path.labels + baselineLabels.filter { $0 != .mostlyOutdoor }
+        guard state == .planned else { return }
+
+        var kept = [baseline]
+        for path in offeredPaths where !kept.contains(where: { $0.path.pathID == path.pathID }) {
+            kept.append(options.first { $0.path.pathID == path.pathID }
+                ?? search.makeRoute(path, tripID: id, role: .alternative, origin: baseline.origin, now: now))
+            optionLabels[path.pathID] = path.labels
+        }
+        options = kept
+        let keptIDs = Set(kept.map(\.path.pathID))
+        optionLabels = optionLabels.filter { keptIDs.contains($0.key) }
+        if !keptIDs.contains(selectedPathID) { activate(baseline) }
+    }
+
+    public mutating func selectOption(_ pathID: String) throws {
         guard state == .planned else { throw SessionError.invalidOperation }
-        guard options.contains(option) else { throw SessionError.unknownOption }
-        routeID = option
-        routeHistory.append(option)
-        events.append(Event(from: state, to: state, trigger: .selectOption))
+        guard let option = options.first(where: { $0.path.pathID == pathID }) else { throw SessionError.unknownOption }
+        activate(option)
     }
 
     public mutating func start() throws { try move(to: .started, trigger: .go) }
@@ -111,54 +226,125 @@ public struct NavigationSession: Sendable {
 
     /// Manual guidance advances steps while remaining in `started` until the leg ends.
     public mutating func advanceStep() throws {
-        guard state == .started, !legRequiresPositioning else {
+        guard state == .started, !Self.requiresPositioning(leg) else {
             throw SessionError.invalidOperation
         }
         stepIndex += 1
         events.append(Event(from: state, to: state, trigger: .stepAdvanced))
     }
 
-    public mutating func advanceLeg(to next: Leg) throws {
-        guard [.started, .tracking].contains(state) else { throw SessionError.invalidOperation }
-        leg = next
+    /// A new leg shouldn't inherit the old one's hold or failure.
+    public mutating func advanceLeg(to next: LegKind) throws {
+        guard isGuiding else { throw SessionError.invalidOperation }
+        leg = Self.leg(outdoor: next == .outdoor, positioning)
         stepIndex = 0
+        clearHold()
         try move(to: .started, trigger: .legEnded)
     }
 
-    public mutating func reportOffRoute() throws {
-        guard legRequiresPositioning else {
-            throw SessionError.invalidOperation
-        }
+    /// Doesn't enter `deviated` during a hold, so the user isn't prompted again until it ends. Level-based: NAV-3 calls
+    /// this on each qualifying fix, because nothing fires when a hold ends.
+    public mutating func reportOffRoute(now: Date) throws {
+        guard state == .tracking || state == .deviated else { throw SessionError.invalidOperation }
+        guard state == .tracking, !isHeld(at: now) else { return }
         try move(to: .deviated, trigger: .offRouteConfirmed)
     }
 
-    public mutating func reportBackOnRoute() throws {
+    /// `tracking → tracking` isn't a legal move, so a hold clears in place with a same-state event. Checks the stored
+    /// failure as well as the hold, so a failure outlasting its hold still clears.
+    public mutating func reportBackOnRoute(now: Date) throws {
+        guard isGuiding else { throw SessionError.invalidOperation }
+        guard isHeld(at: now) || lastRerouteFailure != nil || state == .deviated else { return }
+        clearHold()
+        if state == .deviated {
+            try move(to: .tracking, trigger: .backOnRoute)
+        } else {
+            events.append(Event(from: state, to: state, trigger: .backOnRoute))
+        }
+    }
+
+    /// Automatic: valid only after a confirmed deviation, and dropped rather than queued when gated, because a queued
+    /// position would be stale. With no origin it throttles and records the cause, so a user with no usable position
+    /// is visible rather than silently stuck.
+    public mutating func rerouteOffRoute(origin: ResolvedEndpoint?, now: Date,
+                                         search: RouteSearch) throws -> RerouteResult {
         guard state == .deviated else { throw SessionError.invalidOperation }
-        rerouteHold = false
-        try move(to: .tracking, trigger: .backOnRoute)
+        guard origin?.type ?? .outdoorPoint == .outdoorPoint else { throw SessionError.notAnOutdoorOrigin }
+        guard !isGated(at: now, hasOrigin: origin != nil) else { return .suppressed }
+        guard let origin else { return holdForNoKnownOrigin(now) }
+        return try reroute(from: origin.endpoint, reason: .offRoute, constraints, now, search)
     }
 
-    public mutating func requestReroute() throws { try move(to: .rerouting, trigger: .rerouteRequested) }
-
-    public mutating func rerouteSucceeded(routeID: String, firstLeg: Leg) throws {
-        guard state == .rerouting else { throw SessionError.invalidOperation }
-        self.routeID = routeID
-        routeHistory.append(routeID)
-        leg = firstLeg
-        rerouteHold = false
-        try move(to: legRequiresPositioning ? .tracking : .started, trigger: .rerouteSucceeded)
+    /// Automatic retry of a route known to be blocked, so a position that becomes known later is used at once.
+    public mutating func rerouteBlockedRoute(origin: ResolvedEndpoint, now: Date,
+                                             search: RouteSearch) throws -> RerouteResult {
+        guard isGuiding, activeRouteBlocked else { throw SessionError.invalidOperation }
+        guard origin.type == .outdoorPoint else { throw SessionError.notAnOutdoorOrigin }
+        guard !isGated(at: now, hasOrigin: true) else { return .suppressed }
+        return try reroute(from: origin.endpoint, reason: .exclusionAdded, constraints, now, search)
     }
 
-    public mutating func rerouteFailed() throws {
-        guard state == .rerouting else { throw SessionError.invalidOperation }
-        rerouteHold = true
-        try move(to: legRequiresPositioning ? .tracking : .started, trigger: .rerouteFailed)
+    public mutating func rerouteFromHere(origin: ResolvedEndpoint, now: Date,
+                                         search: RouteSearch) throws -> RerouteResult {
+        guard isGuiding else { throw SessionError.invalidOperation }
+        return try reroute(from: origin.endpoint, reason: .userRequest, constraints, now, search)
+    }
+
+    /// Starts from the entrance's inside node, so the door's 10 s isn't charged again. Nobody can have come in through
+    /// an exit-only door.
+    public mutating func rerouteFromDoor(entranceID: String, now: Date, search: RouteSearch) throws -> RerouteResult {
+        guard isGuiding else { throw SessionError.invalidOperation }
+        let inside = try search.entranceInsideNode(entranceID)
+        return try reroute(from: Endpoint(node: inside), reason: .differentEntrance, constraints, now, search)
+    }
+
+    /// Records the exclusion before anything else, so it stands whatever happens next. Only a new element on the
+    /// active route marks it blocked, or any later report would trigger a reroute once a blocked route had been kept.
+    /// The whole route is checked, because the session has no reliable progress on tap-to-advance legs.
+    public mutating func reportUnavailable(_ report: UnavailableReport, origin: ResolvedEndpoint?, now: Date,
+                                           search: RouteSearch) throws -> RerouteResult {
+        guard isGuiding else { throw SessionError.invalidOperation }
+        let reported = try search.expand(report)
+        let added = Constraints(
+            excludedEdges: reported.excludedEdges.filter { !constraints.excludedEdges.contains($0) },
+            excludedVerticalLinks: reported.excludedVerticalLinks.filter { !constraints.excludedVerticalLinks.contains($0) })
+        let newOnRoute = search.uses(activeRoute.path, added)
+        spanTravel.merge(search.travelDirections(on: activeRoute.path, reported)) { first, _ in first }
+        constraints = Constraints(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM,
+                                  excludedEdges: constraints.excludedEdges + added.excludedEdges,
+                                  excludedVerticalLinks: constraints.excludedVerticalLinks + added.excludedVerticalLinks)
+        activeRouteBlocked = activeRouteBlocked || newOnRoute
+        events.append(Event(from: state, to: state, trigger: .unavailableReported))
+        guard activeRouteBlocked else { return .recorded }
+        if let origin { return try reroute(from: origin.endpoint, reason: .exclusionAdded, constraints, now, search) }
+        return newOnRoute ? holdForNoKnownOrigin(now) : .recorded
+    }
+
+    /// Dropped only if a route is found, so a failed attempt never removes an accessibility rule. Never touches
+    /// exclusions.
+    public mutating func relaxConstraint(_ relaxation: Relaxation, origin: ResolvedEndpoint, now: Date,
+                                         search: RouteSearch) throws -> RerouteResult {
+        guard isGuiding else { throw SessionError.invalidOperation }
+        let isSet = switch relaxation {
+        case .stepFree: constraints.stepFree
+        case .minWidth: constraints.minWidthM != nil
+        case .both: constraints.isConstrained
+        }
+        guard isSet else { throw SessionError.constraintNotSet }
+        let relaxed = Constraints(stepFree: constraints.stepFree && relaxation == .minWidth,
+                                  minWidthM: relaxation == .stepFree ? constraints.minWidthM : nil,
+                                  excludedEdges: constraints.excludedEdges,
+                                  excludedVerticalLinks: constraints.excludedVerticalLinks)
+        let result = try reroute(from: origin.endpoint, reason: .userRequest, relaxed, now, search)
+        if case .switched = result {
+            constraints = relaxed
+            events.append(Event(from: state, to: state, trigger: .constraintRelaxed))
+        }
+        return result
     }
 
     public mutating func pause() throws {
-        guard [.started, .tracking, .deviated, .rerouting].contains(state) else {
-            throw SessionError.invalidOperation
-        }
+        guard isGuiding else { throw SessionError.invalidOperation }
         resetArrivalCountdown()
         pausedState = state
         try move(to: .paused, trigger: .appSuspended)
@@ -186,8 +372,7 @@ public struct NavigationSession: Sendable {
     /// Times use the same monotonic clock; missing samples cannot count as evidence of remaining nearby.
     public mutating func arrivalGPS(point: MapPoint?, accuracyM: Double, sampledAt: TimeInterval,
                                     receivedAt: TimeInterval) throws {
-        guard destination.type == .outdoorPoint,
-              [.started, .tracking, .deviated, .rerouting].contains(state) else { return }
+        guard destination.type == .outdoorPoint, isGuiding else { return }
         guard let point, point.x.isFinite, point.y.isFinite,
               accuracyM.isFinite, (0...20).contains(accuracyM),
               sampledAt.isFinite, receivedAt.isFinite,
@@ -218,24 +403,121 @@ public struct NavigationSession: Sendable {
         resetArrivalCountdown()
     }
 
-    public mutating func finishArrival() throws { try move(to: .ended, trigger: .arrivalScreenDismissed) }
+    /// Guarded here, because the table also lets `cancel` end an active trip and only an arrived one can finish.
+    public mutating func finishArrival() throws {
+        guard state == .arrived else { throw SessionError.invalidTransition(state, .ended) }
+        try move(to: .ended, trigger: .arrivalScreenDismissed)
+    }
+
+
     public mutating func cancel() throws { try move(to: .ended, trigger: .cancelled) }
 
-    private var legRequiresPositioning: Bool {
+    private var isGuiding: Bool { [.started, .tracking, .deviated].contains(state) }
+
+    /// A coordinate request can be up to 20 m off the network, so re-snapping it could end a reroute beyond the arrival
+    /// radius. Reroutes aim at the fixed arrival point instead; a room or selected entrance is already exact.
+    private var routingDestination: Endpoint {
+        guard case .point = destination.endpoint.place else { return destination.endpoint }
+        return Endpoint(x: destinationPoint.x, y: destinationPoint.y, maxSnapDistanceM: destination.endpoint.maxSnapDistanceM)
+    }
+
+    private static func requiresPositioning(_ leg: Leg) -> Bool {
         switch leg {
         case .outdoor(let enabled): enabled
         case .indoor(let enabled): enabled
         }
     }
 
+    private static func leg(outdoor: Bool, _ positioning: Positioning) -> Leg {
+        outdoor ? .outdoor(positioningEnabled: positioning.outdoor) : .indoor(positioningEnabled: positioning.indoor)
+    }
+
+    private static func firstLeg(of route: Route, _ positioning: Positioning) -> Leg {
+        leg(outdoor: route.firstLegIsOutdoor, positioning)
+    }
+
+    /// Rederives the leg, so an all-indoor option can't keep an outdoor first leg.
+    private mutating func activate(_ option: Route) {
+        activeRoute = option
+        selectedPathID = option.path.pathID
+        routeHistory.append(option)
+        leg = Self.firstLeg(of: option, positioning)
+        events.append(Event(from: state, to: state, trigger: .selectOption))
+    }
+
+    private mutating func clearHold() {
+        holdUntil = nil
+        lastRerouteFailure = nil
+    }
+
+    /// A hold from having no known position is waived once there is one. Manual reroutes never come through here.
+    private func isGated(at now: Date, hasOrigin: Bool) -> Bool {
+        let held = isHeld(at: now) && !(hasOrigin && lastRerouteFailure == .noKnownOrigin)
+        return held || (lastRerouteAt.map { now.timeIntervalSince($0) < Self.rerouteInterval } ?? false)
+    }
+
+    /// No search ran, so the state stays put and the rate-limit window doesn't start: the retry runs as soon as a
+    /// position is known.
+    private mutating func holdForNoKnownOrigin(_ now: Date) -> RerouteResult {
+        holdUntil = now.addingTimeInterval(Self.holdDuration)
+        lastRerouteFailure = .noKnownOrigin
+        events.append(Event(from: state, to: state, trigger: .rerouteFailed))
+        return .keptRoute(.noKnownOrigin)
+    }
+
+    /// Every trigger ends up here. The session never arrives from a reroute: `destination_reached` means within 5 m of
+    /// walked length, while NAV-6 requires more and says the trip must never end before that. A reroute also can't skip
+    /// the check that a GPS fix is good enough, so only a same-kind positioned leg already being tracked stays tracked.
+    private mutating func reroute(from origin: Endpoint, reason: Route.RerouteReason, _ requested: Constraints,
+                                  _ now: Date, _ search: RouteSearch) throws -> RerouteResult {
+        let prior = state
+        try move(to: .rerouting, trigger: .rerouteRequested)
+        lastRerouteAt = now
+        let kept: State = prior == .started ? .started : .tracking
+        let failure: RerouteFailure
+        switch search.reroute(from: origin, to: routingDestination, constraints: requested,
+                              pickedLabels: pickedLabels, spanTravel: spanTravel) {
+        case .path(let path):
+            let route = search.makeRoute(path, tripID: id, role: .reroute, origin: origin,
+                                         supersedes: activeRoute.routeID, reason: reason, now: now)
+            let next = Self.firstLeg(of: route, positioning)
+            let stayTracking = prior != .started && next == leg && Self.requiresPositioning(next)
+            activeRoute = route
+            routeHistory.append(route)
+            leg = next
+            stepIndex = 0
+            clearHold()
+            activeRouteBlocked = false
+            try move(to: stayTracking ? .tracking : .started, trigger: .rerouteSucceeded)
+            return .switched(route)
+        case .destinationReached, .samePlace:
+            holdUntil = now.addingTimeInterval(Self.holdDuration)
+            lastRerouteFailure = nil
+            try move(to: kept, trigger: .rerouteDestinationReached)
+            return .atDestination
+        case .noRouteUnderConstraints(let relaxations): failure = .noRouteUnderConstraints(relaxations)
+        case .noRoute: failure = .noRoute
+        case .privateAccessOnly: failure = .privateAccessOnly
+        case .unresolvedEndpoint: failure = .unresolvedEndpoint
+        case .blockedByExclusions: failure = .blockedByExclusions
+        }
+        holdUntil = now.addingTimeInterval(Self.holdDuration)
+        lastRerouteFailure = failure
+        try move(to: kept, trigger: .rerouteFailed)
+        return .keptRoute(failure)
+    }
+
     private mutating func move(to next: State, trigger: Trigger) throws {
         let allowed: Bool = switch (state, next) {
         case (.planned, .started), (.planned, .ended),
              (.started, .tracking), (.started, .rerouting), (.started, .arrived), (.started, .paused), (.started, .started),
+             (.started, .ended),
              (.tracking, .started), (.tracking, .deviated), (.tracking, .rerouting), (.tracking, .paused), (.tracking, .arrived),
-             (.deviated, .tracking), (.deviated, .rerouting), (.deviated, .paused), (.deviated, .arrived),
-             (.rerouting, .tracking), (.rerouting, .started), (.rerouting, .paused), (.rerouting, .arrived),
-             (.paused, .started), (.paused, .tracking), (.paused, .deviated), (.paused, .rerouting), (.paused, .ended), (.paused, .arrived),
+             (.tracking, .ended),
+             (.deviated, .tracking), (.deviated, .rerouting), (.deviated, .paused), (.deviated, .started), (.deviated, .arrived),
+             (.deviated, .ended),
+             (.rerouting, .tracking), (.rerouting, .started),
+             (.paused, .started), (.paused, .tracking), (.paused, .deviated), (.paused, .ended), (.paused, .arrived),
              (.arrived, .ended): true
         default: false
         }

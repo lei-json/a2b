@@ -7,12 +7,23 @@ struct Filter: Sendable {
     let minWidthM: Double?
     /// Per edge position; empty when nothing is excluded or exclusions are relaxed.
     let blocked: [Bool]
+    /// Excluded edges this run may still walk, in these directions only: the way out of or into a blocked span.
+    var spanHalves: Set<Half> = []
 
     /// An unmeasured width passes and is flagged later (4.8.1).
-    func passes(_ edge: EdgeFacts, at position: Int) -> Bool {
+    func meetsConstraints(_ edge: EdgeFacts) -> Bool {
         if stepFree && !edge.stepFree { return false }
         if let limit = minWidthM, let width = edge.minClearWidthM, width < limit { return false }
-        return blocked.isEmpty || !blocked[position]
+        return true
+    }
+
+    func passes(_ edge: EdgeFacts, at position: Int) -> Bool {
+        meetsConstraints(edge) && (blocked.isEmpty || !blocked[position])
+    }
+
+    /// A span half waives the exclusion only, so a walk out never takes a step-free user down a stepped edge.
+    func passes(_ half: Half, _ edge: EdgeFacts) -> Bool {
+        passes(edge, at: half.edge) || (!spanHalves.isEmpty && spanHalves.contains(half) && meetsConstraints(edge))
     }
 
     func relaxing(stepFree dropStepFree: Bool = false, minWidth dropMinWidth: Bool = false,
@@ -31,13 +42,16 @@ final class Trip: Sendable {
     let starts: [Int]
     let goals: [Int]
     let filter: Filter
+    /// `filter` plus the span halves of this request; nil when there are none.
+    let spanFilter: Filter?
 
-    init(index: RouteIndex, overlay: Overlay, starts: [Int], goals: [Int], filter: Filter) {
+    init(index: RouteIndex, overlay: Overlay, starts: [Int], goals: [Int], filter: Filter, spanFilter: Filter? = nil) {
         self.index = index
         self.overlay = overlay
         self.starts = starts
         self.goals = goals
         self.filter = filter
+        self.spanFilter = spanFilter
     }
 
     var count: Int { index.count + overlay.points.count }
@@ -64,7 +78,7 @@ final class Trip: Sendable {
         let outdoorExposure = profile.excludesOutdoorExposure
             && (edge.kind == .outdoor || edge.kind == .entranceLink) && !edge.covered
         return buildingAllowed && !outdoorExposure && !profile.excludedKinds.contains(edge.kind)
-            && filter.passes(edge, at: half.edge)
+            && filter.passes(half, edge)
     }
 }
 
@@ -167,8 +181,10 @@ func search(_ trip: Trip, _ filter: Filter, _ profile: CostProfile, shortestDist
 }
 
 /// `destination_reached`: a goal within 5 m of walked length (not cost), expanding only nodes on the origin's floor.
-/// A goal counts on any floor, because a building's entrance nodes carry its floor while standing outside.
+/// A goal counts on any floor, because a building's entrance nodes carry its floor while standing outside. A goal
+/// within reach along a walk out of a blocked span is still reachable, so the span halves count too.
 func reachesGoal(_ trip: Trip, withinMM limit: Int = 5000) -> Bool {
+    let filter = trip.spanFilter ?? trip.filter
     var isGoal = [Bool](repeating: false, count: trip.count)
     for goal in trip.goals { isGoal[goal] = true }
     var walked = [Int](repeating: .max, count: trip.count)
@@ -186,7 +202,7 @@ func reachesGoal(_ trip: Trip, withinMM limit: Int = 5000) -> Bool {
         if isGoal[u] { return true }
         trip.forEachOutgoing(u) { half in
             let (d2, v) = (d + half.lengthMM, half.to)
-            guard trip.allows(half, trip.filter, .standard), d2 <= limit, isGoal[v] || trip.floorID(v) == floor[u],
+            guard trip.allows(half, filter, .standard), d2 <= limit, isGoal[v] || trip.floorID(v) == floor[u],
                   d2 < walked[v] else { return }
             walked[v] = d2
             floor[v] = floor[u]
