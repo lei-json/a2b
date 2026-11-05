@@ -16,11 +16,14 @@ public struct Endpoint: Sendable, Hashable {
     public let building: String?
     /// Set by IOPE-1, because the search reads no room table.
     public let isPrivateRoom: Bool
+    /// Retained with a selected entrance so later searches recheck its doorway without choosing another door.
+    public let entranceEdgeID: Int?
 
-    public init(node: Int, isPrivateRoom: Bool = false) {
+    public init(node: Int, isPrivateRoom: Bool = false, building: String? = nil, entranceEdgeID: Int? = nil) {
         maxSnapDistanceM = nil
         place = .nodes(starts: [node], goals: [node])
-        building = nil
+        self.building = building
+        self.entranceEdgeID = entranceEdgeID
         self.isPrivateRoom = isPrivateRoom
     }
 
@@ -29,6 +32,7 @@ public struct Endpoint: Sendable, Hashable {
         place = .point(x: x, y: y)
         building = nil
         isPrivateRoom = false
+        entranceEdgeID = nil
     }
 
     public init(starts: [Int], goals: [Int], building: String?) {
@@ -36,6 +40,7 @@ public struct Endpoint: Sendable, Hashable {
         place = .nodes(starts: Array(Set(starts)).sorted(), goals: Array(Set(goals)).sorted())
         self.building = building
         isPrivateRoom = false
+        entranceEdgeID = nil
     }
 }
 
@@ -148,6 +153,42 @@ public struct RouteSearch: Sendable {
         let exitOnly = Set(index.edges.filter { $0.transitionType == .entrance && $0.exitOnly }.map(\.to))
         return Endpoint(starts: doors.map { index.nodeIDs[$0] },
                         goals: doors.filter { !exitOnly.contains($0) }.map { index.nodeIDs[$0] }, building: buildingID)
+    }
+
+    /// Entrance nodes are outside the door; eligibility must also inspect the crossing into the building.
+    func eligibleEntrance(_ position: Int, building: String, filter: Filter) -> Bool {
+        let edge = index.edges[position]
+        return edge.transitionType == .entrance && index.kind[edge.to] == .entrance
+            && index.building[edge.to] == building && edge.isPublic && !edge.exitOnly
+            && filter.passes(edge, at: position)
+    }
+
+    func isInside(_ origin: Endpoint, building: String, constraints: Constraints) -> Bool {
+        let filter = Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM,
+                            blocked: exclusionMask(constraints))
+        guard case .slots(let slots) = locate(origin, starts: true, filter) else { return false }
+        return !slots.isEmpty && slots.allSatisfy {
+            index.building[$0] == building && index.kind[$0] != .entrance
+        }
+    }
+
+    func entranceDestination(from origin: Endpoint, building: String, constraints: Constraints) -> Endpoint? {
+        let filter = Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM,
+                            blocked: exclusionMask(constraints))
+        let doors = index.edges.indices.filter { eligibleEntrance($0, building: building, filter: filter) }
+        let destination = Endpoint(starts: doors.map { index.nodeIDs[index.edges[$0].to] },
+                                   goals: doors.map { index.nodeIDs[index.edges[$0].to] }, building: nil)
+        guard case .trip(let trip, _) = resolve(origin, destination, constraints),
+              let halves = search(trip, trip.filter, .standard, shortestDistance: true),
+              let goal = halves.last?.to,
+              let door = doors.first(where: { index.edges[$0].to == goal }) else {
+            // An origin already at an eligible outside entrance needs no walking search.
+            guard case .slots(let starts) = locate(origin, starts: true, filter),
+                  let door = doors.first(where: { starts.contains(index.edges[$0].to) }) else { return nil }
+            return Endpoint(node: index.nodeIDs[index.edges[door].to], building: building,
+                            entranceEdgeID: index.edges[door].edgeID)
+        }
+        return Endpoint(node: index.nodeIDs[goal], building: building, entranceEdgeID: index.edges[door].edgeID)
     }
 
     public func baselineRoute(from origin: Endpoint, to destination: Endpoint, constraints: Constraints) -> Outcome {
@@ -292,10 +333,17 @@ public struct RouteSearch: Sendable {
         let pointsCoincide = snaps.count == 2 && squaredDistance(millimetres(snaps[0].x), millimetres(snaps[0].y),
                                                                  millimetres(snaps[1].x), millimetres(snaps[1].y)) <= 100
         // Only a building endpoint was built for a building; only then is an origin inside it already there.
-        if starts.contains(where: goals.contains) || pointsCoincide
-            || destination.building != nil && originBuilding == destination.building {
-            return .outcome(.samePlace)
+        let insideDestination = destination.building.map {
+            destination.entranceEdgeID == nil ? originBuilding == $0
+                : isInside(origin, building: $0, constraints: constraints)
+        } ?? false
+        if insideDestination { return .outcome(.samePlace) }
+        if let doorID = destination.entranceEdgeID {
+            guard let position = index.edgeOf[doorID], let building = destination.building,
+                  eligibleEntrance(position, building: building, filter: snapFilter),
+                  goals == [index.edges[position].to] else { return .outcome(.unresolvedEndpoint) }
         }
+        if starts.contains(where: goals.contains) || pointsCoincide { return .outcome(.samePlace) }
 
         return .trip(
             Trip(index: index, overlay: makeOverlay(index, snaps), starts: starts, goals: goals,

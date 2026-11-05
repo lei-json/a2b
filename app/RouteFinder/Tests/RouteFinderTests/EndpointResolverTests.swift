@@ -69,10 +69,10 @@ private func makeResolver(_ graph: MapGraph = resolverGraph()) throws -> Endpoin
     #expect(suite.room?.roomID == "A-101A")
     #expect(suite.room?.suiteParent == "A-101")
     #expect(suite.endpoint == Endpoint(node: 3))
-    #expect(resolver.resolve(text: "Alpha Hall") == .unresolved(.mainEntranceUnverified))
-    #expect(resolver.resolve(text: "B") == .unresolved(.mainEntranceUnverified))
-    #expect(resolver.resolve(text: "Gamma 2160") == .unresolved(.destinationUnverified))
-    #expect(resolver.resolve(text: "Gamma") == .unresolved(.destinationUnverified))
+    #expect(resolver.resolve(text: "Alpha Hall") == .unresolved(.startingPointRequired))
+    #expect(resolver.resolve(text: "B") == .unresolved(.startingPointRequired))
+    #expect(resolver.resolve(text: "Gamma 2160") == .unresolved(.startingPointRequired))
+    #expect(resolver.resolve(text: "Gamma") == .unresolved(.startingPointRequired))
     #expect(resolver.resolve(roomID: "absent") == .notFound)
 }
 
@@ -192,7 +192,7 @@ func endpointResolverCoordinateProjection(latitude: Double, longitude: Double, x
     for number in ["A101", "a101", "101A", "A-101", "1234567890", "A"] {
         #expect(EndpointResolver.validRoomNumber(number))
         for text in ["Gamma \(number)", "\(number) Gamma", "rm Gamma \(number)"] {
-            #expect(resolver.resolve(text: text) == .unresolved(.destinationUnverified))
+            #expect(resolver.resolve(text: text) == .unresolved(.startingPointRequired))
         }
     }
     for number in ["2160!", "A_101", "A/101", "12345678901", "12345-67890"] {
