@@ -47,6 +47,9 @@ struct RouteIndex: Sendable {
     let kind: [Node.Kind]
     let edges: [EdgeFacts]
     let edgeOf: [Int: Int]
+    /// Reference IDs by edge position, apart from `EdgeFacts` because the search reads those constantly and these
+    /// only when a user reports something unavailable.
+    let refOf: [String?]
     /// Half-edges grouped by their starting slot: `halves[firstHalf[slot] ..< firstHalf[slot + 1]]`, sorted by edge_id.
     let firstHalf: [Int]
     let halves: [Half]
@@ -172,7 +175,7 @@ extension RouteIndex {
                 halfLevel: halfLevel, floorID: nodes.map(\.floorID),
                 building: building, kind: nodes.map(\.kind), edges: edges,
                 edgeOf: Dictionary(edges.enumerated().map { ($1.edgeID, $0) }, uniquingKeysWith: { a, _ in a }),
-                firstHalf: firstHalf, halves: halves,
+                refOf: packageEdges.map(\.refID), firstHalf: firstHalf, halves: halves,
                 component: connectedComponents(nodes.count, edges.filter(\.isPublic)),
                 landings: landings)
         }

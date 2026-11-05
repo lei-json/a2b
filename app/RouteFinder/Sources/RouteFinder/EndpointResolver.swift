@@ -136,10 +136,21 @@ public struct EndpointResolver: Sendable {
     }
 
     public func resolve(point: MapPoint, constraints: Constraints = Constraints()) -> EndpointResolution {
+        resolve(point, constraints, inBuilding: nearOutline)
+    }
+
+    /// A trip's start rejects anything within 10 m of a building, which is wrong for someone walking past one: about
+    /// 15% of points along today's outdoor edges would fail. Only a fix inside a footprint needs a picked room here.
+    public func resolve(reroutePoint point: MapPoint, constraints: Constraints = Constraints()) -> EndpointResolution {
+        resolve(point, constraints, inBuilding: insideOutline)
+    }
+
+    private func resolve(_ point: MapPoint, _ constraints: Constraints,
+                         inBuilding: (MapPoint, [MapPoint]) -> Bool) -> EndpointResolution {
         guard graph.crs == "EPSG:32617" else { return .unresolved(.unsupportedCRS) }
         guard point.x.isFinite, point.y.isFinite else { return .unresolved(.invalidCoordinates) }
         let rings = graph.directory.buildings.map { ($0.buildingID, outline($0.footprint)) }
-        let nearby = rings.compactMap { id, ring in ring.flatMap { nearOutline(point, $0) ? id : nil } }.sorted()
+        let nearby = rings.compactMap { id, ring in ring.flatMap { inBuilding(point, $0) ? id : nil } }.sorted()
         if !nearby.isEmpty {
             let selectable = nearby.filter { buildingID in
                 graph.directory.rooms.contains { room in

@@ -97,12 +97,30 @@ func outdoorGraph() -> MapGraph {
                     checksum: "outdoor-fixture")
 }
 
+/// `outdoorGraph` as sessions need it, without touching the fixture's other uses: edges carry their references, rooms
+/// are in the directory, and building A's footprint comes within 10 m of the outdoor path, so a fix can be close to a
+/// wall (15, 3), inside one (5, 5), or more than 20 m from any path (20, 50).
+func reroutingGraph() -> MapGraph {
+    let base = outdoorGraph()
+    let references = [4: "A-E-MAIN", 6: "A1-B1", 7: "A1-B1", 8: "A1-B1", 12: "B-E-MAIN", 16: "B-E-EXIT",
+                      24: "A-RAMP-1", 25: "A-RAMP-1", 26: "A-RAMP-1"]
+    let rooms = [Room(roomID: "A-101", buildingID: "A", floorID: "A-1", number: "101", nodeID: 3),
+                 Room(roomID: "A-151", buildingID: "A", floorID: "A-1M", number: "151", nodeID: 28),
+                 Room(roomID: "B-101", buildingID: "B", floorID: "B-1", number: "101", nodeID: 15),
+                 Room(roomID: "B-102", buildingID: "B", floorID: "B-1", number: "102", nodeID: 11)]
+    let buildings = [Building(buildingID: "A", name: "Alpha", footprint: "-5 -5;9 -5;9 8;-5 8;-5 -5", indoorMapped: true),
+                     Building(buildingID: "B", name: "Beta", footprint: "31 -4;45 -4;45 8;31 8;31 -4", indoorMapped: true)]
+    return MapGraph(nodes: base.nodes, edges: base.edges.map { $0.with(refID: references[$0.edgeID]) }, floors: base.floors,
+                    landings: base.landings, checksum: base.checksum,
+                    directory: MapDirectory(buildings: buildings, rooms: rooms))
+}
+
 extension Edge {
     /// A copy with some columns changed, for tests that break a map on purpose.
     func with(edgeID: Int? = nil, fromNode: Int? = nil, toNode: Int? = nil, lengthM: Double? = nil,
-              transitionType: Edge.TransitionType?? = nil) -> Edge {
+              transitionType: Edge.TransitionType?? = nil, refID: String?? = nil) -> Edge {
         Edge(edgeID: edgeID ?? self.edgeID, fromNode: fromNode ?? self.fromNode, toNode: toNode ?? self.toNode, kind: kind,
-             transitionType: transitionType ?? self.transitionType, refID: refID, lengthM: lengthM ?? self.lengthM, access: access,
+             transitionType: transitionType ?? self.transitionType, refID: refID ?? self.refID, lengthM: lengthM ?? self.lengthM, access: access,
              stepFree: stepFree, minClearWidthM: minClearWidthM, entry: entry, covered: covered, widthM: widthM,
              name: name, shape: shape, startBearingDeg: startBearingDeg, endBearingDeg: endBearingDeg, exitOnly: exitOnly)
     }
