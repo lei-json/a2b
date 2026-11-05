@@ -91,6 +91,8 @@ public struct RoutePath: Sendable, Hashable {
         public let forward: Bool
     }
 
+    /// The actual route endpoint, including any outdoor snap, retained for NAV-6 planning.
+    public let destinationPoint: MapPoint
     public let halfEdges: [HalfEdge]
     /// Negative for temporary nodes.
     public let nodeIDs: [Int]
@@ -199,8 +201,8 @@ public struct RouteSearch: Sendable {
     }
 
     /// Keeps the profile of the option the user picked, falling back to `standard` when it cannot succeed from the
-    /// new origin. Every `same_place` case is an arrival here: already at a goal, or already inside the destination
-    /// building.
+    /// new origin. Every `same_place` case reports destinationReached: already at a goal, or already inside the
+    /// destination building. NAV-6 still owns arrival validation.
     public func reroute(from origin: Endpoint, to destination: Endpoint, constraints: Constraints,
                         pickedLabels: [SearchLabel]) -> Outcome {
         switch resolve(origin, destination, constraints) {
@@ -437,7 +439,9 @@ public struct RouteSearch: Sendable {
                 return total + (kind == .stair || kind == .elevator ? 1 : 0)
             },
             buildings: buildings)
-        return RoutePath(halfEdges: steps, nodeIDs: slots.map(trip.nodeID), costMS: metrics.timeMS,
+        let goal = halves[halves.count - 1].to
+        let destinationPoint = MapPoint(x: Double(trip.xMM(goal)) / 1000, y: Double(trip.yMM(goal)) / 1000)
+        return RoutePath(destinationPoint: destinationPoint, halfEdges: steps, nodeIDs: slots.map(trip.nodeID), costMS: metrics.timeMS,
                          metrics: metrics, segmentLengthsMM: halves.map(\.lengthMM), labels: [label],
                          pathID: hexDigits(digest))
     }
