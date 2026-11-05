@@ -9,11 +9,19 @@ public struct ResolvedEndpoint: Sendable, Hashable {
     public let type: EndpointType
     public let endpoint: Endpoint
     public let room: Room?
+    public let noIndoorDirections: Bool
+
+    public init(type: EndpointType, endpoint: Endpoint, room: Room?, noIndoorDirections: Bool = false) {
+        self.type = type
+        self.endpoint = endpoint
+        self.room = room
+        self.noIndoorDirections = noIndoorDirections
+    }
 }
 
 public enum UnresolvedReason: String, Sendable, Hashable {
-    case mainEntranceUnverified = "main_entrance_unverified"
-    case destinationUnverified = "destination_unverified"
+    case startingPointRequired = "starting_point_required"
+    case noReachableEntrance = "no_reachable_marked_entrance"
     case outlinesUnavailable = "building_outlines_unavailable"
     case noOutdoorPathNearby = "no_mapped_outdoor_path_within_20_metres"
     case invalidCoordinates = "invalid_coordinates"
@@ -23,8 +31,8 @@ public enum UnresolvedReason: String, Sendable, Hashable {
 
     public var message: String {
         switch self {
-        case .mainEntranceUnverified: "Main entrance not verified. Choose a room or a map point."
-        case .destinationUnverified: "No verified destination is available for this building. Indoor directions are unavailable."
+        case .startingPointRequired: "Choose a starting point to find a reachable entrance."
+        case .noReachableEntrance: "No usable marked entrance is reachable under the current route restrictions."
         case .outlinesUnavailable: "Building outlines are missing or invalid. Choose a room instead."
         case .noOutdoorPathNearby: "No mapped outdoor path within 20 metres."
         case .invalidCoordinates: "Provide valid latitude and longitude in map zone 17N."
@@ -37,6 +45,7 @@ public enum UnresolvedReason: String, Sendable, Hashable {
 
 public enum EndpointResolution: Sendable, Hashable {
     case resolved(ResolvedEndpoint)
+    case alreadyThere(buildingID: String)
     case candidates([Room])
     case ambiguous(rooms: [Room], buildingIDs: [String])
     case selectRoom(buildingIDs: [String])
@@ -62,7 +71,8 @@ public struct EndpointResolver: Sendable {
         nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.nodeID, $0) })
     }
 
-    public func resolve(text: String, other: MapPoint? = nil) -> EndpointResolution {
+    public func resolve(text: String, other: MapPoint? = nil, from origin: Endpoint? = nil,
+                        constraints: Constraints = Constraints()) -> EndpointResolution {
         let key = Self.aliasKey(text)
         guard !key.isEmpty else { return .notFound }
         var matches = Set(aliases[key] ?? [])
@@ -92,31 +102,46 @@ public struct EndpointResolver: Sendable {
             return .ambiguous(rooms: Array(ranked.prefix(8)), buildingIDs: buildings.map(\.buildingID).sorted())
         }
         if ranked.count > 1 { return .candidates(Array(ranked.prefix(8))) }
-        if let room = ranked.first { return resolve(roomID: room.roomID) }
+        if let room = ranked.first { return resolve(roomID: room.roomID, from: origin, constraints: constraints) }
         if buildings.isEmpty {
             let input = text.precomposedStringWithCompatibilityMapping.lowercased()
                 .replacingOccurrences(of: #"\b(room|rm)\b"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            var unmappedBuildings = Set<String>()
             for split in input.indices.dropFirst() {
                 let left = String(input[..<split]).trimmingCharacters(in: .whitespacesAndNewlines)
                 let right = String(input[split...]).trimmingCharacters(in: .whitespacesAndNewlines)
                 for (number, name) in [(left, right), (right, left)] where Self.validRoomNumber(number) {
                     let key = Self.aliasKey(name)
-                    if graph.directory.buildings.contains(where: {
-                        !$0.indoorMapped && ((names[key] ?? []).contains($0.buildingID)
-                            || Self.aliasKey($0.buildingID) == key || Self.aliasKey($0.name) == key)
-                    }) { return .unresolved(.destinationUnverified) }
+                    for building in graph.directory.buildings where !building.indoorMapped
+                        && ((names[key] ?? []).contains(building.buildingID)
+                            || Self.aliasKey(building.buildingID) == key || Self.aliasKey(building.name) == key) {
+                        unmappedBuildings.insert(building.buildingID)
+                    }
                 }
+            }
+            if unmappedBuildings.count > 1 {
+                return .ambiguous(rooms: [], buildingIDs: unmappedBuildings.sorted())
+            }
+            if let building = unmappedBuildings.first {
+                return resolve(buildingID: building, from: origin, constraints: constraints)
             }
         }
         guard !buildings.isEmpty else { return .notFound }
-        return .unresolved(buildings.allSatisfy { !$0.indoorMapped } ? .destinationUnverified : .mainEntranceUnverified)
+        guard buildings.count == 1 else {
+            return .ambiguous(rooms: [], buildingIDs: buildings.map(\.buildingID).sorted())
+        }
+        return resolve(buildingID: buildings[0].buildingID, from: origin, constraints: constraints)
     }
 
-    public func resolve(roomID: String) -> EndpointResolution {
+    public func resolve(roomID: String, from origin: Endpoint? = nil,
+                        constraints: Constraints = Constraints()) -> EndpointResolution {
         guard let room = rooms[roomID] else { return .notFound }
-        guard graph.directory.buildings.contains(where: { $0.buildingID == room.buildingID && $0.indoorMapped }) else {
-            return .unresolved(.destinationUnverified)
+        guard let building = graph.directory.buildings.first(where: { $0.buildingID == room.buildingID }) else {
+            return .unresolved(.roomLocationUnavailable)
+        }
+        guard building.indoorMapped else {
+            return resolve(buildingID: building.buildingID, from: origin, constraints: constraints, room: room)
         }
         let parent = room.suiteParent.flatMap { rooms[$0] }
         guard room.suiteParent == nil || parent != nil, nodes[parent?.nodeID ?? room.nodeID] != nil else {
@@ -125,6 +150,27 @@ public struct EndpointResolver: Sendable {
         return .resolved(ResolvedEndpoint(type: .indoorRoom,
             endpoint: Endpoint(node: parent?.nodeID ?? room.nodeID, isPrivateRoom: room.isPrivate || parent?.isPrivate == true),
             room: room))
+    }
+
+    public func resolve(buildingID: String, from origin: Endpoint?,
+                        constraints: Constraints = Constraints()) -> EndpointResolution {
+        resolve(buildingID: buildingID, from: origin, constraints: constraints, room: nil)
+    }
+
+    private func resolve(buildingID: String, from origin: Endpoint?, constraints: Constraints,
+                         room: Room?) -> EndpointResolution {
+        guard let building = graph.directory.buildings.first(where: { $0.buildingID == buildingID }) else {
+            return .notFound
+        }
+        guard let origin else { return .unresolved(.startingPointRequired) }
+        if search.isInside(origin, building: buildingID, constraints: constraints) {
+            return .alreadyThere(buildingID: buildingID)
+        }
+        guard let endpoint = search.entranceDestination(from: origin, building: buildingID, constraints: constraints) else {
+            return .unresolved(.noReachableEntrance)
+        }
+        return .resolved(ResolvedEndpoint(type: .outdoorPoint, endpoint: endpoint, room: room,
+                                          noIndoorDirections: !building.indoorMapped))
     }
 
     public func resolve(latitude: Double, longitude: Double, constraints: Constraints = Constraints()) -> EndpointResolution {

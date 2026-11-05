@@ -30,6 +30,15 @@ public struct NavigationSession: Sendable {
         }
     }
 
+    public enum IndoorPositioningMode: Sendable {
+        case manual, suggest, automatic
+    }
+
+    public struct ArrivalResult: Sendable, Equatable {
+        public let sessionID: UUID
+        public let destination: ResolvedEndpoint
+    }
+
     public enum Trigger: String, Sendable {
         case plan, selectOption, go, gpsAccurate, indoorPositionConfident
         case stepAdvanced, legEnded, offRouteConfirmed, backOnRoute, rerouteRequested
@@ -90,7 +99,13 @@ public struct NavigationSession: Sendable {
     static let rerouteInterval: TimeInterval = 10
 
     public let id: UUID
+    /// Retains the IOPE-1 request; coordinate requests can differ from the routed endpoint.
     public let destination: ResolvedEndpoint
+    public let destinationPoint: MapPoint
+    public var indoorPositioningMode: IndoorPositioningMode
+    public private(set) var arrivalResult: ArrivalResult?
+    private var arrivalStartedAt: TimeInterval?
+    private var lastGPSAt: TimeInterval?
     public private(set) var state: State = .planned
     public private(set) var leg: Leg
     /// Exclusions accumulate here and last the trip; only a successful `relaxConstraint` drops anything.
@@ -118,21 +133,25 @@ public struct NavigationSession: Sendable {
     private let positioning: Positioning
     private var pausedState: State?
 
-    /// Exclusions passed in are ignored, so nothing can carry over from an earlier trip. Starts no sensors.
+    /// Exclusions passed in are ignored, so nothing can carry over from an earlier trip. Starts no sensors. The arrival
+    /// point comes from the planned route without snapping again, and stays fixed through option changes and rerouting.
     public static func plan(origin: ResolvedEndpoint, destination: ResolvedEndpoint, constraints: Constraints,
-                            positioning: Positioning, search: RouteSearch,
-                            now: Date) -> Result<NavigationSession, PlanFailure> {
+                            positioning: Positioning, search: RouteSearch, now: Date,
+                            indoorPositioningMode: IndoorPositioningMode = .manual) -> Result<NavigationSession, PlanFailure> {
         let hardRules = Constraints(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM)
         let outcome = search.baselineRoute(from: origin.endpoint, to: destination.endpoint, constraints: hardRules)
         guard case .path(let path) = outcome else { return .failure(PlanFailure(outcome: outcome)) }
         let id = UUID()
         let baseline = search.makeRoute(path, tripID: id, role: .baseline, origin: origin.endpoint, now: now)
         return .success(NavigationSession(id: id, destination: destination, constraints: hardRules,
-                                          positioning: positioning, baseline: baseline))
+                                          positioning: positioning, baseline: baseline,
+                                          indoorPositioningMode: indoorPositioningMode))
     }
 
     private init(id: UUID, destination: ResolvedEndpoint, constraints: Constraints, positioning: Positioning,
-                 baseline: Route) {
+                 baseline: Route, indoorPositioningMode: IndoorPositioningMode) {
+        destinationPoint = baseline.path.destinationPoint
+        self.indoorPositioningMode = indoorPositioningMode
         self.id = id
         self.destination = destination
         self.constraints = constraints
@@ -326,6 +345,7 @@ public struct NavigationSession: Sendable {
 
     public mutating func pause() throws {
         guard isGuiding else { throw SessionError.invalidOperation }
+        resetArrivalCountdown()
         pausedState = state
         try move(to: .paused, trigger: .appSuspended)
     }
@@ -338,11 +358,58 @@ public struct NavigationSession: Sendable {
 
     /// NAV-6 owns the arrival decision; the session accepts only its signal or the user's explicit action.
     public mutating func arrive(by trigger: Trigger) throws {
-        guard trigger == .arrivalRule || trigger == .userArrived else { throw SessionError.invalidOperation }
-        try move(to: .arrived, trigger: trigger)
+        guard trigger == .userArrived else { throw SessionError.invalidOperation }
+        try acceptArrival(trigger: trigger)
     }
 
-    public mutating func finishArrival() throws { try move(to: .ended, trigger: .arrivalScreenDismissed) }
+    /// LOC-A2 owns the indoor evidence; suggest mode must never end a trip automatically.
+    public mutating func indoorArrivalSignal() throws {
+        guard destination.type == .indoorRoom, indoorPositioningMode == .automatic,
+              state != .paused else { return }
+        try acceptArrival(trigger: .arrivalRule)
+    }
+
+    /// Times use the same monotonic clock; missing samples cannot count as evidence of remaining nearby.
+    public mutating func arrivalGPS(point: MapPoint?, accuracyM: Double, sampledAt: TimeInterval,
+                                    receivedAt: TimeInterval) throws {
+        guard destination.type == .outdoorPoint, isGuiding else { return }
+        guard let point, point.x.isFinite, point.y.isFinite,
+              accuracyM.isFinite, (0...20).contains(accuracyM),
+              sampledAt.isFinite, receivedAt.isFinite,
+              (0...2).contains(receivedAt - sampledAt),
+              lastGPSAt.map({ sampledAt > $0 }) ?? true,
+              hypot(point.x - destinationPoint.x, point.y - destinationPoint.y) <= 15 else {
+            resetArrivalCountdown()
+            return
+        }
+        if let lastGPSAt, sampledAt - lastGPSAt > 2 { resetArrivalCountdown() }
+        if arrivalStartedAt == nil { arrivalStartedAt = sampledAt }
+        lastGPSAt = sampledAt
+        if let arrivalStartedAt, sampledAt - arrivalStartedAt >= 5 {
+            try acceptArrival(trigger: .arrivalRule)
+        }
+    }
+
+    private mutating func resetArrivalCountdown() {
+        arrivalStartedAt = nil
+        lastGPSAt = nil
+    }
+
+    private mutating func acceptArrival(trigger: Trigger) throws {
+        guard state != .arrived, state != .ended else { return }
+        guard state != .planned else { throw SessionError.invalidOperation }
+        try move(to: .arrived, trigger: trigger)
+        arrivalResult = ArrivalResult(sessionID: id, destination: destination)
+        resetArrivalCountdown()
+    }
+
+    /// Guarded here, because the table also lets `cancel` end an active trip and only an arrived one can finish.
+    public mutating func finishArrival() throws {
+        guard state == .arrived else { throw SessionError.invalidTransition(state, .ended) }
+        try move(to: .ended, trigger: .arrivalScreenDismissed)
+    }
+
+
     public mutating func cancel() throws { try move(to: .ended, trigger: .cancelled) }
 
     private var isGuiding: Bool { [.started, .tracking, .deviated].contains(state) }
@@ -443,7 +510,7 @@ public struct NavigationSession: Sendable {
              (.deviated, .tracking), (.deviated, .rerouting), (.deviated, .paused), (.deviated, .started), (.deviated, .arrived),
              (.deviated, .ended),
              (.rerouting, .tracking), (.rerouting, .started),
-             (.paused, .started), (.paused, .tracking), (.paused, .deviated), (.paused, .ended),
+             (.paused, .started), (.paused, .tracking), (.paused, .deviated), (.paused, .ended), (.paused, .arrived),
              (.arrived, .ended): true
         default: false
         }

@@ -1,8 +1,10 @@
 # RouteFinder: architecture and design guide
 
-This Swift package is IOPE-2 route search: it loads the read-only map package built by `tools/convert`, derives a route index from it once, and answers every route request (baseline, reroute, alternatives, walking legs) with one A\* search. This guide explains how it is built and why, so the design can be defended decision by decision. The code's doc comments hold the line-level detail.
+This Swift package provides the routing core for A2B: it loads the read-only map package built by `tools/convert`, derives a route index once, and supports endpoint resolution, baseline and reroute searches, ranked alternatives, navigation-session state, and route instructions. Search, navigation, ranking, and instruction synthesis remain independent of UI and platform location APIs. This guide explains the package architecture and the reasons behind it; code doc comments hold line-level detail.
 
-**IOPE-1:** The package also loads the existing directory and resolves typed endpoints; see [implementation and remaining map requirements](../../feature_plans/IOPE-1_Endpoint_Resolution_Implementation.md). Building-only resolution is deferred pending verified main entrances. The existing `buildingEndpoint()` API is unchanged.
+**IOPE-1:** The package also loads the existing directory and resolves typed endpoints; see [implementation and remaining map requirements](../../feature_plans/IOPE-1_Endpoint_Resolution_Implementation.md). Building-only resolution selects a reachable marked entrance by shortest walking distance and retains that entrance through alternatives and rerouting. The existing connector-inclusive `buildingEndpoint()` API is unchanged and is not used for IOPE-1 selection.
+
+**Completed navigation features:** NAV-1 models the session lifecycle and logs each state transition with its trigger; RANK-2 requests and filters RouteFinder-generated alternatives; IOPE-4 turns a `RoutePath` into edge-accounted instructions. Their package APIs are summarized in [implemented feature APIs](#implemented-feature-apis).
 
 **IOPE-A2 and IOPE-A3:** `NavigationSession` owns the trip, its exclusions and every reroute; see [section 12](#12-rerouting-and-trip-exclusions-iope-a2-iope-a3).
 
@@ -12,7 +14,7 @@ This Swift package is IOPE-2 route search: it loads the read-only map package bu
 
 ## 1. The 30-second answer
 
-> Route search is one A\* over an index built once from the shared map graph. Every rule that decides *where* a route may go (public space only, step-free, width, exclusions, one-way doors) is an edge filter, and every rule that decides *how much* it costs is an integer edge cost in milliseconds. The search never knows about rooms, preferences or weather: it takes start nodes, goal nodes, the trip's constraints and a cost profile, and returns an ordered list of half-edges or a typed failure. The baseline, reroutes and every RANK-2 alternative are the same search under a different cost profile, so there is one algorithm to test. Profiles can only raise costs and the heuristic rounds down while costs round up, so A\* stays exact under every profile. Ties break on a fixed integer order, so the same request on the same package always returns the same path, fingerprinted by `path_id`.
+> Route search is one A\* over an index built once from the shared map graph. Every rule that decides *where* a route may go (public space only, step-free, width, exclusions, one-way doors) is an edge filter, and every rule that decides *how much* it costs is an integer edge cost in milliseconds. Baseline routes, reroutes, and RANK-2 alternatives use that same search. Ranking asks for targeted profiles and penalty rounds, then filters RouteFinder results using standard-cost metrics, path IDs, and route overlap. IOPE-4 maps the resulting half-edge sequence to turn, feature, building-change, start, and arrival instructions. NAV-1 holds the session state and logs state changes without starting platform location services itself. A fixed integer tie-break makes searches deterministic, and each route is fingerprinted by `path_id`.
 
 What the real package (Dow 2 + GGBL 1) gives the index:
 
@@ -24,7 +26,7 @@ What the real package (Dow 2 + GGBL 1) gives the index:
 | Half-edges | 866 | Two per public edge (none of today's edges is `exit_only`) |
 | All-pairs searches | ~374,000 | Every ordered pair of public nodes, checked against the oracle |
 
-The suite has 175 test functions (several parameterised). Release build: about 15 seconds; debug: about 6 minutes.
+The test suite includes routing oracles, endpoint and map validation, route ranking, and navigation-session behavior. Fixture-backed acceptance tests require the environment variables documented below.
 
 ## 2. Running it
 
@@ -60,7 +62,7 @@ CI (`.github/workflows/route.yml`) runs exactly these steps on a macOS runner, f
 
 ## 3. The problem
 
-**Input:** `a2b_map.sqlite`, read through four tables. Everything else (rooms, aliases, entrances) belongs to IOPE-1 and IOPE-3, which turn user input into node IDs before the search and turn its result into a Route afterwards.
+**Routing input:** `a2b_map.sqlite`, read through four tables. IOPE-1 resolves typed places and IOPE-3 supplies the route request before search. IOPE-4 consumes a `RoutePath` and the same graph to produce instructions; NAV-1 models the session that owns route selection and progress.
 
 | Table | Columns the search uses | What they decide |
 |---|---|---|
@@ -69,7 +71,7 @@ CI (`.github/workflows/route.yml`) runs exactly these steps on a macOS runner, f
 | `edges` | `edge_id`, `from_node`, `to_node`, `kind`, `transition_type`, `length_m`, `access`, `step_free`, `min_clear_width_m`, `exit_only`, `shape` | Cost; whether the edge is walkable; where a GPS point splits an edge |
 | `vertical_landings` | `vlink_id`, `node_id` | Resolving an excluded stair or elevator to its landing nodes |
 
-**Output:** an `Outcome`: a `RoutePath` (half-edges with direction, node IDs, cost in ms, labels, `path_id`) or one of seven typed answers (section 5.6).
+**Outputs:** route operations return an `Outcome` containing a `RoutePath` (half-edges with direction, node IDs, cost in ms, labels, `path_id`) or a typed result (section 5.6). RANK-2 returns an ordered baseline-plus-alternatives list; IOPE-4 returns ordered `RouteInstruction`s; NAV-1 exposes session state and trigger-stamped events.
 
 **Why it's hard:**
 - **Determinism.** Swift seeds its hashing per process, so a `Set` or `Dictionary` iterated in a hot path gives a different route on the next launch. RANK-2 drops alternatives by `path_id`, so an unstable tie-break breaks ranking, not just tests.
@@ -95,19 +97,24 @@ CI (`.github/workflows/route.yml`) runs exactly these steps on a macOS runner, f
  RANK-2 ─ Request ──┘     │  same_place / unresolved_endpoint             │ nothing found
                           ▼                                               ▼
                     Outcome                                         diagnosis re-runs → typed failure
+ RouteSearch + RankingRequest ──► rankedRoutes ──► baseline + accepted alternatives
+ RoutePath + MapGraph ──────────► InstructionSynthesizer ──► ordered RouteInstructions
+ NavigationSession ────────────► state + trigger-stamped lifecycle events
 ```
 
-| File | Lines | Owns |
-|---|---|---|
-| `MapStore/MapGraph.swift` | 130 | The shared graph's plain records (`Node`, `Edge`, `Floor`, `Landing`) with every package column |
-| `MapStore/MapStore.swift` | 195 | `loadPackage`, strict row readers, the Swift port of `checksum_v1` |
-| `RouteFinder/Index.swift` | 211 | `RouteIndex.build`: slots, edge facts, half-edges, build-time checks, connected components |
-| `RouteFinder/Cost.swift` | 124 | The pinned rounding rule, integer square roots, the cost table, `SearchLabel`, `CostProfile` |
-| `RouteFinder/Search.swift` | 209 | `Filter`, `Trip`, the binary heap, A\*, the 5 m arrival check |
-| `RouteFinder/Overlay.swift` | 76 | GPS snapping and the per-request temporary-node overlay |
-| `RouteFinder/RouteFinder.swift` | 509 | The public API: value types, the operations, resolution, blocked-span halves, report expansion, failure diagnosis, alternatives, `path_id` |
-| `RouteFinder/Route.swift` | 45 | The thin immutable `Route` record and its builder (IOPE-3 extends it) |
-| `RouteFinder/NavigationSession.swift` | 455 | The trip: planning, options, route history, exclusions, the one reroute path, the hold and rate limit, the state machine |
+| File | Owns |
+|---|---|
+| `MapStore/MapGraph.swift` | The shared graph's plain records (`Node`, `Edge`, `Floor`, `Landing`) with every package column |
+| `MapStore/MapStore.swift` | `loadPackage`, strict row readers, the Swift port of `checksum_v1` |
+| `RouteFinder/Index.swift` | `RouteIndex.build`: slots, edge facts, half-edges, build-time checks, connected components |
+| `RouteFinder/Cost.swift` | The pinned rounding rule, integer square roots, cost table, `SearchLabel`, `CostProfile` |
+| `RouteFinder/Search.swift` | `Filter`, `Trip`, the binary heap, A\*, the 5 m arrival check |
+| `RouteFinder/Overlay.swift` | GPS snapping and the per-request temporary-node overlay |
+| `RouteFinder/RouteFinder.swift` | Route and alternative search APIs, resolution, blocked-span halves, report expansion, failure diagnosis, `path_id`, standard-cost metrics |
+| `RouteFinder/Route.swift` | The thin immutable `Route` record and its builder (IOPE-3 extends it) |
+| `RouteFinder/Ranking.swift` | RANK-2 trigger selection, alternative request, speed and distinctness filters |
+| `RouteFinder/NavigationSession.swift` | The trip: planning, options, route history, exclusions, the one reroute path, the hold and rate limit, NAV-6 arrival rules, the state machine |
+| `RouteFinder/Instructions.swift` | IOPE-4 instruction types and route-to-instruction synthesis |
 
 **Three architectural rules:**
 
@@ -116,6 +123,22 @@ CI (`.github/workflows/route.yml`) runs exactly these steps on a macOS runner, f
 3. **Plain data, no frameworks.** Flat arrays indexed by slot, plain structs and enums, `Result` with typed throws for loading. The binary heap is hand-written because the package uses Apple system frameworks only (no swift-collections).
 
 ---
+
+## Implemented feature APIs
+
+These features build on route search while keeping their responsibilities explicit.
+
+### NAV-1 session lifecycle
+
+`NavigationSession` is a value type with the states `planned`, `started`, `tracking`, `deviated`, `rerouting`, `paused`, `arrived`, and `ended`. Planning creates the session UUID and records a plan event. Operations validate allowed transitions and append an event containing `from`, `to`, and the trigger. Positioning is active only while the session is between start and arrival/end and the current leg enables positioning. Outdoor GPS tracking and indoor confidence tracking have separate gates; manual legs remain in `started` until advanced or ended. Arrival must pass NAV-6 validation: manual confirmation works for either endpoint type; outdoor automatic arrival requires valid GPS within 15 m of the fixed routing destination for 5 continuous seconds; the future LOC-A2 signal is accepted only for indoor destinations in automatic mode. Callers cannot trigger arrival by submitting `.arrivalRule` directly. A generated `.arrive` instruction is guidance text and does not change session state.
+
+### RANK-2 alternative generation
+
+`RouteSearch.rankedRoutes(from:to:constraints:baseline:request:)` returns the baseline alone when neither a non-Fastest preference nor a weather trigger applies. Otherwise it requests all-indoor, mostly-outdoor, the optional exclude-stairs profile, and up to three cumulative penalty rounds. RouteFinder creates and validates each candidate under the original trip filter; ranking does not manufacture routes. It returns the baseline first and drops duplicate `pathID`s, candidates beyond `1.5 × baseline + 5 minutes`, and candidates sharing more than 80% of the shorter route's length with a kept route. A targeted route may pass the overlap filter when its outdoor time or floor-change count differs materially from each kept route.
+
+### IOPE-4 instruction synthesis
+
+`InstructionSynthesizer.instructions(for:in:)` returns `RouteInstruction` values beginning with `.start` and ending with `.arrive`. Each instruction records the indexes of its route half-edge occurrences, so merged straight runs account for every traversed edge once, including split edges and repeated edge IDs. Turn classification uses the incoming hallway's final-segment bearing and outgoing hallway's first-segment bearing, reversed for backward travel, and applies the published angle bands only at real junctions. Feature steps cover stairs, elevators, entrances, and connectors. Building entry/exit announcements follow node building changes; entry includes its floor label and the matching-level phrase when another building uses a different label at the same numeric level.
 
 ## 5. The core algorithm, step by step
 

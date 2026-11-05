@@ -15,7 +15,7 @@ The implementation lives in the existing Swift `RouteFinder` package as a platfo
 - A session moves only along the transitions in its transition table.
 - Positioning is false before `start`, after arrival, and after ending. During an active leg, it is enabled only when that leg's `positioningEnabled` setting is true; pausing disables it.
 - Every state transition records its source state, destination state, and trigger.
-- Arrival is accepted only from the arrival-rule signal or the user's explicit arrival action.
+- Arrival uses NAV-6 validation: manual confirmation for either endpoint type, valid GPS within 15 m for 5 continuous seconds for outdoor points, or the future LOC-A2 signal for indoor rooms in automatic mode. Routing proximity alone never completes a trip.
 - Outdoor and indoor positioning inputs are gated by their accuracy thresholds; manual guidance advances steps without entering `tracking`.
 - A reroute switches the active route immediately, with no preview or accept step, and never ends the trip.
 
@@ -51,10 +51,11 @@ stateDiagram-v2
     paused --> tracking: resumed
     paused --> deviated: resumed
     paused --> ended: cancelled
+    paused --> arrived: userArrived
     arrived --> ended: arrivalScreenDismissed
 ```
 
-The legal transition set is enforced centrally by `move(to:trigger:)`. The operation-level guards additionally ensure that a transition has a valid cause: for example, `gpsFix` can only be submitted while started on a positioned outdoor leg, and `arrive(by:)` accepts only `arrivalRule` or `userArrived`.
+The legal transition set is enforced centrally by `move(to:trigger:)`. The operation-level guards additionally ensure that a transition has a valid cause: for example, `gpsFix` can only be submitted while started on a positioned outdoor leg, and `arrive(by:)` accepts only `userArrived`. Callers cannot submit `arrivalRule` directly; `arrivalGPS` and `indoorArrivalSignal` validate automatic inputs before recording that trigger.
 
 | State | Positioning | Meaning and exits |
 | --- | --- | --- |
@@ -75,6 +76,8 @@ The `NavigationSession` value stores:
 | --- | --- |
 | `id` | Stable UUID created by `plan`; also each route's `tripID`. |
 | `destination` | The `ResolvedEndpoint`, fixed for the trip and never supplied by a reroute caller. |
+| `destinationPoint` | The route's actual endpoint, which GPS arrival measures against; fixed through option changes and rerouting. |
+| `indoorPositioningMode`, `arrivalResult` | Whether an indoor arrival signal can end the trip (`manual`, `suggest` or `automatic`), and the in-memory record of a completed arrival. |
 | `constraints` | Step-free and width from planning; exclusions accumulate here. |
 | `state` | Current lifecycle state. |
 | `leg` | Outdoor or indoor guidance and whether positioning is enabled for it, derived from the route and the planning flags. |
@@ -94,7 +97,7 @@ Planning records a `plan` event. Selecting an offered option records `selectOpti
 
 | Operation | Valid use | Result |
 | --- | --- | --- |
-| `plan` | Origin, destination, constraints, positioning flags, search, time | Returns a session with its UUID in `planned`, the baseline active and a `plan` event, or a `PlanFailure` wrapping the `baselineRoute` outcome. Exclusions passed in are ignored; positioning is off. |
+| `plan` | Origin, destination, constraints, positioning flags, search, time, and optionally the indoor positioning mode | Returns a session with its UUID in `planned`, the baseline active and a `plan` event, or a `PlanFailure` wrapping the `baselineRoute` outcome. Exclusions passed in are ignored; positioning is off. |
 | `attachOptions` | `planned` (options and labels); `started`, `tracking`, `deviated`, `paused` (baseline labels only); `arrived`, `ended` (no-op) | Stores at most 3 offered paths and the labels per option, minus a baseline's mostly-outdoor. Replaces earlier options, keeping the record of a path offered again; if the selected option is gone, the selection returns to the baseline. |
 | `selectOption` | Planned state; `pathID` of the baseline or an offered option | Makes the option active, rederives the leg and appends to route history. Unknown options and selection after start are rejected. |
 | `start` | Planned state | Enters `started` with trigger `go`. |
@@ -111,7 +114,9 @@ Planning records a `plan` event. Selecting an offered option records `selectOpti
 | `reportUnavailable` | Started, tracking, or deviated; edges or a reference ID; optional origin | Expands the report, adds the exclusion, and reroutes if the active route is blocked and an origin is known. With no origin, a new element on the route sets the hold; anything else is only recorded. |
 | `relaxConstraint` | Started, tracking, or deviated; a constraint that is set; origin | Searches without it and drops it only if a route is found. Never touches exclusions. |
 | `pause` / `resume` | Started, tracking, or deviated / paused | Pausing remembers the prior state and turns positioning off; resuming restores that state. |
-| `arrive(by:)` | Started, tracking, or deviated; arrival-rule signal or user action | Enters arrived and turns positioning off. Other triggers are rejected. |
+| `arrive(by:)` | Started, tracking, deviated, or paused; user action only | Enters arrived and turns positioning off. Planned trips are rejected; arrived or ended trips ignore repeated signals. |
+| `arrivalGPS` | Started, tracking, or deviated, for an outdoor destination | Records `arrivalRule` after valid fixes within 15 m of `destinationPoint` for 5 continuous seconds. Anything else resets the interval. |
+| `indoorArrivalSignal` | Not paused, for an indoor destination in automatic mode | Records `arrivalRule` from the future LOC-A2 signal. |
 | `finishArrival` / `cancel` | Arrived / planned, started, tracking, deviated or paused | Ends after the arrival screen, or ends a session as cancelled. |
 
 Reroute operations return a `RerouteResult`: `switched(route)`, `atDestination`, `suppressed`, `recorded` or `keptRoute(failure)`. After a reroute, a session in `tracking` or `deviated` stays in `tracking` if it kept the old route or the new first leg is positioned and the same kind; everything else goes to `started`, so a reroute never skips a leg's accuracy check.
@@ -125,7 +130,9 @@ Reroute operations return a `RerouteResult`: `switched(route)`, `atDestination`,
 - A manual indoor or outdoor leg leaves positioning off. `advanceStep()` updates its manual progress while the state stays `started`.
 - Positioning is exposed as the derived `positioningRuns` property. It is true only in `started`, `tracking` or `deviated`, and when the active leg enables it. It is false in planned, paused, arrived, and ended.
 
-The session receives the arrival-rule signal and the user's explicit arrival action through `arrive(by:)`. Both are represented by distinct triggers in the event log.
+The session receives manual confirmation through `arrive(by: .userArrived)`, GPS through `arrivalGPS`, and the future LOC-A2 signal through `indoorArrivalSignal`. All share one guarded arrival operation. Automatic arrival records `arrivalRule`; manual confirmation records `userArrived`.
+
+`plan` takes the IOPE-1 resolved destination, and sets `destinationPoint` from the planned baseline's `RoutePath.destinationPoint`. The original coordinate request remains in the resolved destination; the route supplies the actual snapped point or selected entrance. The session does not snap again, and its arrival point remains fixed through option changes and rerouting. GPS accuracy must be 0–20 m, sample gaps and sample age at most 2 s, and time must advance. Leaving the radius, missing or invalid readings, gaps, and pauses reset the five-second interval. Successful arrival records an in-memory result for either endpoint type; cancellation before arrival records none. Persistent storage and UI integration are deferred.
 
 ## Implementation layout
 

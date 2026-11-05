@@ -128,12 +128,14 @@ struct Heap {
 
 /// A* from every start at cost 0 to the first goal off the queue. A record is replaced only by a strictly cheaper one,
 /// so among equal-cost paths the first found wins, fixed by the heap order and the sorted neighbour lists.
-func search(_ trip: Trip, _ filter: Filter, _ profile: CostProfile) -> [Half]? {
+/// Entrance selection uses walked millimetres with a zero heuristic, independent of travel-time penalties.
+func search(_ trip: Trip, _ filter: Filter, _ profile: CostProfile, shortestDistance: Bool = false) -> [Half]? {
     let goals = trip.goals.map { (x: trip.xMM($0), y: trip.yMM($0)) }
     var isGoal = [Bool](repeating: false, count: trip.count)
     for goal in trip.goals { isGoal[goal] = true }
     var estimate = [Int](repeating: -1, count: trip.count)
     func h(_ slot: Int) -> Int {
+        if shortestDistance { return 0 }
         if estimate[slot] < 0 {
             let (x, y) = (trip.xMM(slot), trip.yMM(slot))
             var nearest = Int.max
@@ -165,7 +167,9 @@ func search(_ trip: Trip, _ filter: Filter, _ profile: CostProfile) -> [Half]? {
         }
         trip.forEachOutgoing(u) { half in
             guard trip.allows(half, filter, profile) else { return }
-            let g2 = g + (profile.keepsStandardCosts ? half.cost : profile.cost(half, index.edges[half.edge]))
+            let cost = shortestDistance ? half.lengthMM
+                : (profile.keepsStandardCosts ? half.cost : profile.cost(half, index.edges[half.edge]))
+            let g2 = g + cost
             if g2 < best[half.to] {
                 best[half.to] = g2
                 cameFrom[half.to] = half
