@@ -212,10 +212,16 @@ public struct RouteSearch: Sendable {
         case .outcome(let outcome): return outcome
         case .trip(let trip, let context):
             if reachesGoal(trip) { return .destinationReached }
-            let picked = SearchLabel.targeted.first(where: pickedLabels.contains) ?? .standard
-            let label = picked == .allIndoor && context.originBuilding == nil ? .standard : picked
-            return route(trip, context, constraints, profile: CostProfile(
-                label, originBuilding: context.originBuilding, destinationBuilding: context.destinationBuilding))
+            // All-indoor can't apply from outdoors, but that shouldn't cost the user their other preference. A path can
+            // carry several labels, and all-indoor alone would take stairs that exclude-stairs was picked to avoid.
+            let wanted = SearchLabel.targeted.filter {
+                pickedLabels.contains($0) && !($0 == .allIndoor && context.originBuilding == nil)
+            }
+            let profile = wanted.contains(.allIndoor) && wanted.contains(.excludeStairs)
+                ? CostProfile(label: .allIndoor, excludedKinds: [.stair], excludesOutdoorExposure: true)
+                : CostProfile(wanted.first ?? .standard, originBuilding: context.originBuilding,
+                              destinationBuilding: context.destinationBuilding)
+            return route(trip, context, constraints, profile: profile)
         }
     }
 
@@ -282,17 +288,19 @@ public struct RouteSearch: Sendable {
         if let spanFilter = trip.spanFilter, let halves = search(trip, spanFilter, .standard) {
             return .path(makePath(trip, halves, label: .standard))
         }
+        // With the span halves, so a relaxation named here finds the route it promises.
+        let hardRules = trip.spanFilter ?? trip.filter
         func finds(_ filter: Filter) -> Bool { search(trip, filter, .standard) != nil }
-        if constraints.isConstrained, finds(trip.filter.relaxing(stepFree: true, minWidth: true)) {
+        if constraints.isConstrained, finds(hardRules.relaxing(stepFree: true, minWidth: true)) {
             guard constraints.stepFree, constraints.minWidthM != nil else {
                 return .noRouteUnderConstraints([constraints.stepFree ? .stepFree : .minWidth])
             }
-            let single = [finds(trip.filter.relaxing(stepFree: true)) ? Relaxation.stepFree : nil,
-                          finds(trip.filter.relaxing(minWidth: true)) ? .minWidth : nil].compactMap { $0 }
+            let single = [finds(hardRules.relaxing(stepFree: true)) ? Relaxation.stepFree : nil,
+                          finds(hardRules.relaxing(minWidth: true)) ? .minWidth : nil].compactMap { $0 }
             return .noRouteUnderConstraints(single.isEmpty ? [.both] : single)
         }
         // Exclusions are physical facts: a route through one is used only for this diagnosis, never offered.
-        return constraints.hasExclusions && finds(trip.filter.relaxing(stepFree: true, minWidth: true, exclusions: true))
+        return constraints.hasExclusions && finds(hardRules.relaxing(stepFree: true, minWidth: true, exclusions: true))
             ? .blockedByExclusions : .noRoute
     }
 
@@ -371,39 +379,58 @@ public struct RouteSearch: Sendable {
     /// Corridors are cut at every attach node, so excluding a span usually traps its room doors, and a GPS origin on a
     /// blocked edge looks trapped too. The blockage could be anywhere in the span, but the way the user came is known
     /// to be passable, so against the recorded direction an excluded edge opens only from the origin back to where the
-    /// span began, and from the far end to the destination's door. Walking only from those two ends means a route from
-    /// elsewhere can't enter the span and cross it. A room starts by crossing its spur, which is never excluded.
+    /// span began. Walking only from the origin means a route from elsewhere can't enter the span and cross it. A room
+    /// starts by crossing its spur, which is never excluded.
     func spanHalves(_ trip: Trip, _ spanTravel: [Int: Bool]) -> Set<Half> {
         guard !spanTravel.isEmpty, !trip.filter.blocked.isEmpty else { return [] }
-        func recordedForward(_ half: Half) -> Bool? {
-            trip.filter.blocked[half.edge] ? spanTravel[index.edges[half.edge].edgeID] : nil
+        var seen = Set(trip.starts)
+        for start in trip.starts where start < index.count && index.kind[start] == .room {
+            index.outgoing(start).forEach { seen.insert($0.to) }
         }
         var open: Set<Half> = []
-        func walk(from ends: [Int], step: (Half, Bool) -> Half?) {
-            var seen = Set(ends)
-            for end in ends where end < index.count && index.kind[end] == .room {
-                index.outgoing(end).forEach { seen.insert($0.to) }
+        var pending = Array(seen)
+        while let slot = pending.popLast() {
+            trip.forEachOutgoing(slot) { half in
+                guard trip.filter.blocked[half.edge], let forward = spanTravel[index.edges[half.edge].edgeID],
+                      half.forward != forward else { return }
+                open.insert(half)
+                if seen.insert(half.to).inserted { pending.append(half.to) }
             }
-            var pending = Array(seen)
-            while let slot = pending.popLast() {
-                trip.forEachOutgoing(slot) { half in
-                    guard let forward = recordedForward(half), let passable = step(half, forward) else { return }
-                    open.insert(passable)
-                    if seen.insert(half.to).inserted { pending.append(half.to) }
-                }
-            }
-        }
-        walk(from: trip.starts) { half, forward in half.forward != forward ? half : nil }
-        // Walking back from the goal along travel opens the opposite half, which an exit-only edge doesn't have.
-        walk(from: trip.goals) { half, forward in
-            guard half.forward == forward else { return nil }
-            var opposite: Half?
-            trip.forEachOutgoing(half.to) {
-                if $0.edge == half.edge, $0.part == half.part, $0.forward != half.forward { opposite = $0 }
-            }
-            return opposite
         }
         return open
+    }
+
+    /// A selected entrance stays fixed through rerouting unless that door itself is reported blocked. Then the user still
+    /// wants into the building, so the nearest other door takes over. With none reachable the door stays the goal, without
+    /// the entrance check that would refuse it: the route ends outside the door and never needs to cross it.
+    func reroutingEntrance(_ destination: Endpoint, from origin: Endpoint, constraints: Constraints) -> Endpoint {
+        guard let door = destination.entranceEdgeID, constraints.excludedEdges.contains(door),
+              let building = destination.building, case .nodes(_, let goals) = destination.place, let goal = goals.first,
+              !isInside(origin, building: building, constraints: constraints) else { return destination }
+        // No building on the fallback: an entrance node carries its building's floor while standing outside, and `resolve`
+        // would read a building endpoint as already there. The check above has already answered that.
+        return entranceDestination(from: origin, building: building, constraints: constraints) ?? Endpoint(node: goal)
+    }
+
+    /// Whether reporting this destination's door could change the route, before any origin is known.
+    func hasOtherEntrance(_ destination: Endpoint, constraints: Constraints) -> Bool {
+        guard let building = destination.building, destination.entranceEdgeID != nil else { return false }
+        let filter = Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM,
+                            blocked: exclusionMask(constraints))
+        return index.edges.indices.contains { eligibleEntrance($0, building: building, filter: filter) }
+    }
+
+    func nodePoint(_ endpoint: Endpoint) -> MapPoint? {
+        guard case .nodes(_, let goals) = endpoint.place, let slot = goals.first.flatMap({ index.slotOf[$0] }) else { return nil }
+        return MapPoint(x: Double(index.xMM[slot]) / 1000, y: Double(index.yMM[slot]) / 1000)
+    }
+
+    /// Ranking already applies these rules; a stale or mismatched result must not get past a hard rule by being selected.
+    func meetsConstraints(_ path: RoutePath, _ constraints: Constraints) -> Bool {
+        let filter = Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM, blocked: [])
+        return path.halfEdges.allSatisfy { half in
+            index.edgeOf[half.edgeID].map { filter.meetsConstraints(index.edges[$0]) } ?? false
+        }
     }
 
     /// Callers needn't know the difference between kinds, so a report expands by what each edge is. Unknown IDs throw,

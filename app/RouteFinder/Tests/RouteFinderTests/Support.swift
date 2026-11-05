@@ -118,10 +118,10 @@ func reroutingGraph() -> MapGraph {
 extension Edge {
     /// A copy with some columns changed, for tests that break a map on purpose.
     func with(edgeID: Int? = nil, fromNode: Int? = nil, toNode: Int? = nil, lengthM: Double? = nil,
-              transitionType: Edge.TransitionType?? = nil, refID: String?? = nil) -> Edge {
+              transitionType: Edge.TransitionType?? = nil, refID: String?? = nil, stepFree: Bool? = nil) -> Edge {
         Edge(edgeID: edgeID ?? self.edgeID, fromNode: fromNode ?? self.fromNode, toNode: toNode ?? self.toNode, kind: kind,
              transitionType: transitionType ?? self.transitionType, refID: refID ?? self.refID, lengthM: lengthM ?? self.lengthM, access: access,
-             stepFree: stepFree, minClearWidthM: minClearWidthM, entry: entry, covered: covered, widthM: widthM,
+             stepFree: stepFree ?? self.stepFree, minClearWidthM: minClearWidthM, entry: entry, covered: covered, widthM: widthM,
              name: name, shape: shape, startBearingDeg: startBearingDeg, endBearingDeg: endBearingDeg, exitOnly: exitOnly)
     }
 }

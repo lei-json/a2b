@@ -1,6 +1,6 @@
 # IOPE-A2 + IOPE-A3 Rerouting and Trip Exclusions: Implementation Proposal
 
-Draft 6 · Nov 5, 2026 · implemented on `feature/iope-a2-a3-rerouting`; see [As built](#as-built) for what changed
+Draft 6 · Nov 5, 2026 · implemented; see [As built](#as-built) for what changed
 
 ## Summary
 
@@ -25,7 +25,7 @@ Exhibit E-J is out of date, so this plan follows the story map and the technical
 | Blocked report with no known position | Record the exclusion, set the hold and return `keptRoute(.noKnownOrigin)`. The session doesn't guess from `stepIndex`. |
 | Passage blocked scope | Exclude the edges the caller reports, after the expansion rules in Trip exclusions. A whole step can be excluded even though it contains many doors. |
 | Inside a blocked span | When no route exists without it, anyone inside the span, including in a room, may walk out against the recorded direction of travel. Walking forward stays blocked. |
-| Destination door inside a blocked span | It stays reachable from the far end of the span. `blockedByExclusions` is returned only if that fails too. |
+| Destination door with an excluded approach | It stays reachable from any side that isn't excluded. With every approach reported, the result is `blockedByExclusions`. |
 | Undoing an exclusion | Not offered. Cancelling and replanning is the recovery, and an exclusion stays for the rest of the trip. This also rules out E-DA SH3's "Edit start or blockage". |
 | Baseline labels | A baseline keeps all-indoor and exclude-stairs but not mostly-outdoor. `rankRoutes` requests those two only when the user asks, while it requests mostly-outdoor on every run. |
 | Relaxing a constraint | The constraint is dropped only if a route is found, so a failed attempt never removes an accessibility rule. |
@@ -84,7 +84,8 @@ Two rules from the proposal become enforced rather than conventions: only the se
 | `origin` | The plain `Endpoint` this route was requested from, since a door origin has no `EndpointType` |
 | `supersedes`, `rerouteReason` | Set when the role is reroute |
 | `costProfile` | The first of `path.labels`: the search that first found the path |
-| `firstLegIsOutdoor` | True when the first edge's kind is `.outdoor` or `.entranceLink`, matching `outdoorTimeMS` |
+| `firstLegIsOutdoor` | True when the first edge's kind is `.outdoor` or `.entranceLink`, the kinds `outdoorTimeMS` counts, whether or not they're covered |
+| `usesExcludedEdges` | True on a walk out of a blocked span, so the caller can say so rather than present an ordinary route |
 | `packageChecksum` | Stands in for `package_version` until VCN-5 exposes the version string |
 | `createdAt` | The `now` passed to the call |
 
@@ -130,12 +131,12 @@ selectOption(pathID)                              only in planned
 
 | Field | Why |
 | --- | --- |
-| `destination: ResolvedEndpoint` | Fixed for the trip, and never supplied by a reroute caller |
+| `destination: ResolvedEndpoint` | Never supplied by a reroute caller. Fixed for the trip, unless a blocked selected entrance gives way to another door (see As built) |
 | `constraints` | Exclusions accumulate here |
 | `optionLabels`, `selectedPathID`, `pickedLabels` | Reroutes never overwrite them. A reroute can fall back to `standard`, and reading the active route's labels would lose the user's choice after one fallback |
 | `options`, `routeHistory: [Route]` | The old route stays unchanged and available |
 | `holdUntil: Date?`, read through `isHeld(at:)` | A boolean can't expire |
-| `lastRerouteFailure` | The specific cause. It clears on any new route, return to the old route, leg change or `atDestination` |
+| `lastRerouteFailure` | The specific cause. It clears on any new route, return to the old route unless that route is known to be blocked, leg change or `atDestination` |
 | `activeRouteBlocked` | True when a reported element is on the active route, cleared when a route is installed. This keeps a known-blocked route visible and retried after the hold ends |
 | `lastRerouteAt` | For the rate limit |
 | `spanTravel` | The direction of travel on each individually excluded edge that was on the active route, for walking out. Vertical links and connectors never get one, so they stay fully blocked. On a repeat report, the first recorded direction stays, because re-reporting while walking out would otherwise flip it and block the way out |
@@ -247,7 +248,7 @@ From `started`, the session reaches `tracking` only through the existing `gpsFix
 ```
 
 - **Boundaries:** a hold is over at exactly 60 s, and the rate limit reopens at exactly 10 s.
-- **The hold clears** on a return to the old route, a successful relaxation, a successful manual reroute, a leg change, or expiry. Adding an exclusion doesn't clear it by itself.
+- **The hold clears** on a return to the old route, unless that route is known to be blocked, a successful relaxation, a successful manual reroute, a leg change, or expiry. Adding an exclusion doesn't clear it by itself.
 - **Each failed attempt starts a new hold.** Automatic reroutes can't fail during a hold because they're suppressed, so only a user's own failed attempt extends it. "At most 60 s" counts from the last attempt.
 - **Suppressed reroutes are dropped, not queued,** because a queued position would be stale.
 - **Failed searches count** toward the 10 s window. A path with no origin doesn't, because nothing was attempted.
@@ -263,6 +264,7 @@ NAV-3 isn't part of this work, but the session relies on it for these rules, bec
 - **Calls are level-based.** While the off-route condition holds, on each qualifying fix call `reportOffRoute(now)`, and then `rerouteOffRoute` only if the state is `deviated`. During a hold, `reportOffRoute` does nothing and `rerouteOffRoute` would throw from `tracking`. The session's gate decides the rest. An event fired only once would leave the user stranded when a hold ends.
 - **Back on route.** Call `reportBackOnRoute(now)` when the condition ends.
 - **Known-blocked routes.** While `activeRouteBlocked`, call `rerouteBlockedRoute` on each qualifying fix instead of the two calls above, so a position that becomes known later is used at once.
+- **A good fix far from the leg.** In `started`, a fix beyond 30 m makes `gpsFix` throw `inaccurateFix`, and `reportOffRoute` and `rerouteOffRoute` aren't valid yet. Call `rerouteFromHere` from the snapped position instead, which stays in `started` until a fix qualifies.
 - **Origin quality is the caller's duty.** The session doesn't see accuracy or fix age. It does reject a non-outdoor origin for `rerouteOffRoute` and `rerouteBlockedRoute`.
 
 ## Trip exclusions
@@ -323,15 +325,14 @@ The blockage could be anywhere in the span, but the direction the user came from
 ```
 Against the recorded direction of travel, an excluded edge is passable only:
   OUT   from the origin back to where the span began
-  IN    from the far end of the span to the destination's door
 Forward travel on an excluded edge is never allowed.
 ```
 
 This is a last resort. `route()` first runs its normal searches with every excluded edge fully blocked, and retries at standard cost with these halves allowed only if those find nothing. So someone at the span's boundary who has a clean route takes it, rather than being sent back through the blockage because that happened to be cheaper.
 
-`resolve` computes these halves once per request by walking outward from the origin, and inward from the goal, over excluded edges that have a recorded direction. For a room, the walk starts by crossing its spur, which is never excluded, so that it reaches the door's attach node. Everything else stays blocked, so a route from elsewhere can't enter the span and pass through it, and nobody can walk out through an elevator, stairs, a ramp or a connector that was reported. Each edge's direction comes from the active route when the report is made, and edges with no recorded direction stay fully blocked, so an unknown-direction report returns `keptRoute(.blockedByExclusions)`.
+`resolve` computes these halves once per request by walking outward from the origin over excluded edges that have a recorded direction. For a room, the walk starts by crossing its spur, which is never excluded, so that it reaches the door's attach node. Everything else stays blocked, so a route from elsewhere can't enter the span and pass through it, and nobody can walk out through an elevator, stairs, a ramp or a connector that was reported. Each edge's direction comes from the active route when the report is made, and edges with no recorded direction stay fully blocked, so an unknown-direction report returns `keptRoute(.blockedByExclusions)`.
 
-This covers multi-edge reports, GPS origins, picked rooms and a destination door inside the span. If the far end can't reach the door, the result is `blockedByExclusions`. The cost is that a user with no other way out who is beyond the blockage, such as in a dead-end room or at the span's far end, may be sent back through it, because the session can't know where it is. A stricter rule would trap them instead. They can report again or cancel.
+This covers multi-edge reports, GPS origins and picked rooms. The cost is that a user with no other way out who is beyond the blockage, such as in a dead-end room or at the span's far end, may be sent back through it, because the session can't know where it is. A stricter rule would trap them instead. They can pick a different location or cancel. Reporting the same edge again is only recorded, and `usesExcludedEdges` on the route lets the caller say they're being sent back.
 
 **When there's no detour:** the exclusion stays, `activeRouteBlocked` stays true, and the user keeps the old route under the hold. An exclusion is never relaxed and can't be undone mid-trip.
 
@@ -357,8 +358,8 @@ This covers multi-edge reports, GPS origins, picked rooms and a destination door
 - **One map per process.** `search` is passed per call and is assumed to match the session's routes. Only NAV-2's restore could break this, and it already discards routes on a version change.
 - **Positioning flags** are fixed at planning for now. Location turned off mid-trip needs a way to change them, which arrives with NAV-3.
 - **A pin route's end can shift.** Reroutes aim at the fixed `destinationPoint`, but excluding the edge under it re-snaps the route's end, up to 20 m away, while GPS arrival uses 15 m. It takes a blockage on the destination's own edge, and manual "I've arrived" still works. The session's stored destination doesn't change.
-- **A blocked door can still be a building goal, for `buildingEndpoint()` only.** A route can end at a door through its entrance link when that door's transition is excluded. IOPE-1's building resolution doesn't use it: a selected entrance is rechecked on every search, so excluding it returns `keptRoute(.unresolvedEndpoint)` until the user replans.
-- **GPS origins can snap to a nearby edge** within the 20 m limit when their own edge is excluded. This is the existing snap tolerance, typically about 5 m.
+- **A blocked door can still be a building goal, for `buildingEndpoint()` only.** A route can end at a door through its entrance link when that door's transition is excluded. IOPE-1's building resolution doesn't use it.
+- **GPS origins can snap to a nearby edge** within the 20 m limit when their own edge is excluded. This is the existing snap tolerance. Measured at the midpoint of all 290 outdoor edges on today's map with that edge excluded, the straight-line move has a median of 5.0 m and a maximum of 19.6 m, and 8 of 270 exceed 15 m. 20 midpoints have no other edge within 20 m, which is where the walk-out rule applies outdoors.
 
 ## Dependencies
 
@@ -418,7 +419,7 @@ All of these need a map, because sessions are now built from a real search. "New
 | Room inside a span | A room whose door has excluded corridor on both sides routes out against travel, never forward | Real map |
 | Walking back | A GPS origin on an excluded outdoor edge with nothing else nearby routes back, found by searching the map rather than a hard-coded edge | Real map |
 | Multi-edge walk-back | Two excluded edges meeting at a joint still get the user out | Real map |
-| Destination door in a span | Reachable from the far end when one exists; `blockedByExclusions` when not | Real map |
+| Destination door with an excluded approach | Reachable from the other side; `blockedByExclusions` once both are reported | New test graph |
 | Span can't be crossed | A route from outside a span never passes through it, and neither does one from the span's far-end node when a clean route exists | Real map |
 | Span rule is a last resort | A dead-end room past the blockage still gets out through the span | New test graph |
 | Step-free in a span | Walk-out never uses a stepped edge under step-free | New test graph |
@@ -440,6 +441,14 @@ Where the code differs from the sections above, or from what they assumed at the
 - **`plan` carries NAV-6's inputs.** It sets `destinationPoint` from the baseline's `RoutePath.destinationPoint` and takes an optional `indoorPositioningMode`. That mode and `Positioning.indoor` stay separate for now: the mode can change mid-trip, while the flags are fixed at planning.
 - **Reroutes aim at `destinationPoint` for a coordinate destination,** not the original request, as 4.8.14 requires.
 - **`finishArrival` is guarded to `arrived`,** because the transition table now lets `cancel` end an active trip through the same `→ ended` move.
+- **A blocked selected entrance gives way to another door.** This is a narrow exception to IOPE-1's fixed entrance and NAV-6's fixed arrival point. If another eligible door is reachable, the session switches to it, moves `destinationPoint` and restarts the arrival seconds, but only once a search succeeds. Otherwise the door stays the destination and routing to its outside continues with no failure, because the route never crosses it. With no origin, a report returns `keptRoute(.noKnownOrigin)` only if another eligible door exists; for a one-door building it's just `recorded`.
+- **The "IN" half of the span rule was removed.** A route stops at its goal, so no session could record a direction running past the destination's door, and only a hand-crafted `spanTravel` reached that code.
+- **Hold and rate-limit checks tolerate a clock moving back,** because `now` is a wall clock and a negative gap would otherwise silence reroutes.
+- **`attachOptions` drops paths** that end somewhere other than `destinationPoint` or break a hard constraint, and the failure diagnosis now runs with the span halves, so a relaxation it names finds the route it promises.
+- **`cancel` throws from `arrived`,** matching the operations table above.
+- **`reportBackOnRoute` keeps the hold and failure while `activeRouteBlocked`.** Being near a route known to be blocked resolves nothing, and retrying sooner would only fail again. It still moves `deviated` to `tracking`.
+- **A reroute honours every targeted label it can.** All-indoor no longer hides exclude-stairs, either from an outdoor origin or when a path carries both labels.
+- **`attachOptions` also drops paths from a different origin.**
 - **`DOW2-GGBL1` is still the only link between the real map's buildings,** so the connector test holds, but Dow's lack of an entrance is a tracing fact that may change.
 
 ## Out of scope

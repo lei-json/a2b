@@ -7,7 +7,7 @@ struct Filter: Sendable {
     let minWidthM: Double?
     /// Per edge position; empty when nothing is excluded or exclusions are relaxed.
     let blocked: [Bool]
-    /// Excluded edges this run may still walk, in these directions only: the way out of or into a blocked span.
+    /// Excluded edges this run may still walk, in these directions only: the way out of a blocked span.
     var spanHalves: Set<Half> = []
 
     /// An unmeasured width passes and is flagged later (4.8.1).
@@ -29,7 +29,7 @@ struct Filter: Sendable {
     func relaxing(stepFree dropStepFree: Bool = false, minWidth dropMinWidth: Bool = false,
                   exclusions dropExclusions: Bool = false) -> Filter {
         Filter(stepFree: stepFree && !dropStepFree, minWidthM: dropMinWidth ? nil : minWidthM,
-               blocked: dropExclusions ? [] : blocked)
+               blocked: dropExclusions ? [] : blocked, spanHalves: spanHalves)
     }
 }
 
