@@ -2,6 +2,8 @@
 
 Completed · Nov 4, 2026
 
+This describes the session as built. `IOPE-A2_A3_Rerouting_Implementation_Proposal.md` plans changes to it: a `plan` factory, route records, trip data, private reroute methods, the state after a reroute, the hold, cancelling from active states, and `deviated → arrived`. The operations table below lists `arrive(by:)` from `deviated`, but the transition table doesn't allow it yet. Update this document when that work lands.
+
 ## Summary
 
 `NavigationSession` owns the lifecycle of one trip from planning through closure. It creates the session ID when the baseline route is planned, keeps the chosen route and route history, selects manual or positioned guidance for the active leg, validates state changes against an explicit transition table, and records events with typed triggers.

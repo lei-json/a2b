@@ -339,9 +339,9 @@ case .samePlace, .privateAccessOnly, .noRoute, .blockedByExclusions, .unresolved
 }
 ```
 
-- **Exclusions** are edge IDs and vertical-link IDs only. The session expands what the user reported first: a connector into its three edges, a blocked hallway into its pieces.
+- **Exclusions** are edge IDs and vertical-link IDs only. The session expands what the user reported first: a vertical edge into its whole link and a connector into its three edges, with room spurs ignored. A blocked passage is the edges reported, not the whole hallway.
 - **Alternatives:** `alternativeRoutes(from:to:constraints:baseline:request:)` with `AlternativeRequest(allIndoor:mostlyOutdoor:excludeStairs:penaltyRounds:)` (0–3 rounds; anything else is `nil`). A requested search whose label appears on no returned path and not in `baselineLabels` found nothing.
-- **Reroutes:** pass the labels of the option the user picked; the first targeted label wins, falling back to `standard` when it cannot succeed from the new origin. `reroute` returns `destinationReached` within 5 m of walked length on the origin's floor, and never `samePlace`.
+- **Reroutes:** once IOPE-A3 lands, only `NavigationSession` calls `reroute`. Pass the labels of the option the user picked; the first targeted label wins, falling back to `standard` when it cannot succeed from the new origin. `reroute` returns `destinationReached` within 5 m of walked length on the origin's floor, and never `samePlace`.
 
 **Read the path:**
 - `halfEdges[i].forward` is relative to the edge's `from_node → to_node`. Reverse `shape` and add 180° to the bearings when it is `false`. A forward entrance transition is *leaving* the building.

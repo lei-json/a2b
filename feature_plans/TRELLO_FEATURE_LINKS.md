@@ -51,6 +51,8 @@ This document maintains the canonical mapping between completed project features
 
 ## Trello Card 2: Route Metrics & Canonical Route (`IOPE-3`)
 
+**Status: partial.** `RoutePath` covers metrics and `pathID`. The route record with `route_id`, role and `supersedes` isn't built yet; a thin version is planned in `feature_plans/IOPE-A2_A3_Rerouting_Implementation_Proposal.md`. Full legs and the remaining metrics are still open.
+
 ### Acceptance Criteria
 > **Scenario: IOPE-3 (S) Every route carries consistent, immutable metrics**
 > - Given any route, when its metrics are recomputed independently from its edges and the cost table:
