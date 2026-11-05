@@ -69,8 +69,10 @@ func makeOverlay(_ index: RouteIndex, _ snaps: [Snap]) -> Overlay {
             }
             overlay.halves[a, default: []].append(Half(from: a, to: b, edge: position, part: k + 1, forward: true,
                                                        lengthMM: length, cost: cost(true)))
-            overlay.halves[b, default: []].append(Half(from: b, to: a, edge: position, part: k + 1, forward: false,
-                                                       lengthMM: length, cost: cost(false)))
+            if !edge.exitOnly {
+                overlay.halves[b, default: []].append(Half(from: b, to: a, edge: position, part: k + 1, forward: false,
+                                                           lengthMM: length, cost: cost(false)))
+            }
         }
         overlay.hidden.insert(position)
     }

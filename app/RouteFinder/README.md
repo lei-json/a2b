@@ -2,7 +2,7 @@
 
 This Swift package provides the routing core for A2B: it loads the read-only map package built by `tools/convert`, derives a route index once, and supports endpoint resolution, baseline and reroute searches, ranked alternatives, navigation-session state, and route instructions. Search, navigation, ranking, and instruction synthesis remain independent of UI and platform location APIs. This guide explains the package architecture and the reasons behind it; code doc comments hold line-level detail.
 
-**IOPE-1:** The package also loads the existing directory and resolves typed endpoints; see [implementation and remaining map requirements](../../feature_plans/IOPE-1_Endpoint_Resolution_Implementation.md). Building-only resolution is deferred pending verified main entrances. The existing `buildingEndpoint()` API is unchanged.
+**IOPE-1:** The package also loads the existing directory and resolves typed endpoints; see [implementation and remaining map requirements](../../feature_plans/IOPE-1_Endpoint_Resolution_Implementation.md). Building-only resolution selects a reachable marked entrance by shortest walking distance and retains that entrance through alternatives and rerouting. The existing connector-inclusive `buildingEndpoint()` API is unchanged and is not used for IOPE-1 selection.
 
 **Completed navigation features:** NAV-1 models the session lifecycle and logs each state transition with its trigger; RANK-2 requests and filters RouteFinder-generated alternatives; IOPE-4 turns a `RoutePath` into edge-accounted instructions. Their package APIs are summarized in [implemented feature APIs](#implemented-feature-apis).
 
