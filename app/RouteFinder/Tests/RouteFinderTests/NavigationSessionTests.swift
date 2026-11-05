@@ -242,6 +242,18 @@ func indoorSignalRequiresIndoorDestinationAndAutomaticMode(mode: NavigationSessi
     #expect(session.state == .paused)
 }
 
+/// The reverse of `onlyAnArrivedTripCanFinish`: a completed trip is never logged as cancelled.
+@Test func anArrivedTripCannotBeCancelled() throws {
+    var session = try arrivalSession()
+    try session.start()
+    try session.arrive(by: .userArrived)
+    #expect(throws: NavigationSession.SessionError.invalidTransition(.arrived, .ended)) { try session.cancel() }
+    #expect(session.state == .arrived)
+    #expect(session.events.last?.trigger == .userArrived)
+    try session.finishArrival()
+    #expect(session.events.last?.trigger == .arrivalScreenDismissed)
+}
+
 @Test(arguments: [EndpointType.indoorRoom, .outdoorPoint])
 func repeatedAndCompetingSignalsRecordOneArrival(type: EndpointType) throws {
     var session = try arrivalSession(type, mode: .automatic)
@@ -279,7 +291,9 @@ func repeatedAndCompetingSignalsRecordOneArrival(type: EndpointType) throws {
     try session.selectOption(baseline.pathID)
     try session.start()
     let outside = ResolvedEndpoint(type: .outdoorPoint, endpoint: Endpoint(x: 17, y: 1, maxSnapDistanceM: 20), room: nil)
-    #expect(try session.rerouteFromHere(origin: outside, now: t0, search: search) != .atDestination)
+    guard case .switched = try session.rerouteFromHere(origin: outside, now: t0, search: search) else {
+        Issue.record("expected a new route"); return
+    }
     #expect(session.activeRoute.path.nodeIDs.last == 5)
     #expect(session.destination == entrance)
     for time in 0...5 { try gps(&session, Double(time)) }

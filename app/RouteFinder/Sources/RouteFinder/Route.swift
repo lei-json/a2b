@@ -26,20 +26,24 @@ public struct Route: Sendable, Hashable {
     /// The search that first found the path.
     public let costProfile: SearchLabel
     public let firstLegIsOutdoor: Bool
+    /// True on a walk out of a blocked span, so a caller can say "head back the way you came" rather than present it as
+    /// an ordinary route. `RouteMetrics` and the labels look the same either way.
+    public let usesExcludedEdges: Bool
     /// Stands in for `package_version` until VCN-5 exposes the version string.
     public let packageChecksum: String
     public let createdAt: Date
 }
 
 extension RouteSearch {
-    /// Internal with `Route`'s initializer, so only the Route Finder makes routes. The outdoor test matches
-    /// `outdoorTimeMS`, so a path's first leg and its exposure agree on what counts as outside.
+    /// Internal with `Route`'s initializer, so only the Route Finder makes routes. The kinds match `outdoorTimeMS`, but
+    /// a covered path still counts here: it is sheltered, yet it is still an outdoor leg to guide.
     func makeRoute(_ path: RoutePath, tripID: UUID, role: Route.Role, origin: Endpoint, supersedes: UUID? = nil,
-                   reason: Route.RerouteReason? = nil, now: Date) -> Route {
+                   reason: Route.RerouteReason? = nil, usesExcludedEdges: Bool = false, now: Date) -> Route {
         let firstKind = path.halfEdges.first.flatMap { index.edgeOf[$0.edgeID] }.map { index.edges[$0].kind }
         return Route(routeID: UUID(), tripID: tripID, path: path, role: role, origin: origin, supersedes: supersedes,
                      rerouteReason: reason, costProfile: path.labels.first ?? .standard,
                      firstLegIsOutdoor: firstKind == .outdoor || firstKind == .entranceLink,
+                     usesExcludedEdges: usesExcludedEdges,
                      packageChecksum: index.checksum, createdAt: now)
     }
 }

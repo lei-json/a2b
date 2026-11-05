@@ -912,38 +912,17 @@ private func roomsOnRealRoute(_ graph: MapGraph, _ search: RouteSearch) throws -
     #expect(walkedBoth > 0)
 }
 
-@Test func destinationDoorInASpanIsReachableFromTheFarEnd() throws {
-    let (graph, search) = try loadFinder("A2B_PACKAGE")
-    let (template, rooms) = try roomsOnRealRoute(graph, search)
-    let path = template.activeRoute.path
-    var reachedFromFarEnd = 0, unreachable = 0
-    for candidate in rooms {
-        guard let i = path.halfEdges.firstIndex(where: { $0.edgeID == candidate.before }) else { continue }
-        let travel = [candidate.before: path.halfEdges[i].forward, candidate.after: path.halfEdges[i + 1].forward]
-        let excluded = Constraints(excludedEdges: [candidate.before, candidate.after])
-        let plain = search.reroute(from: template.routeHistory[0].origin, to: Endpoint(node: candidate.node), constraints: excluded, pickedLabels: [])
-        let spanned = search.reroute(from: template.routeHistory[0].origin, to: Endpoint(node: candidate.node), constraints: excluded,
-                                     pickedLabels: [], spanTravel: travel)
-        #expect(plain == .blockedByExclusions)
-        switch spanned {
-        case .path(let found):
-            let last = try #require(found.halfEdges.dropLast().last)
-            #expect(last.edgeID == candidate.after && last.forward != travel[candidate.after])
-            #expect(!found.halfEdges.contains { $0.edgeID == candidate.before })
-            reachedFromFarEnd += 1
-        case .blockedByExclusions: unreachable += 1
-        case let other: Issue.record("unexpected outcome \(other)")
-        }
-    }
-    #expect(reachedFromFarEnd + unreachable == rooms.count)
-    #expect(reachedFromFarEnd > 0)
-
-    // Mid-span with its far end cut off too, no direction opens the door.
-    let candidate = try #require(rooms.first)
-    let i = try #require(path.halfEdges.firstIndex { $0.edgeID == candidate.before })
-    let closed = Constraints(excludedEdges: [candidate.before, candidate.after])
-    #expect(search.reroute(from: template.routeHistory[0].origin, to: Endpoint(node: candidate.node), constraints: closed, pickedLabels: [],
-                           spanTravel: [candidate.before: path.halfEdges[i].forward]) == .blockedByExclusions)
+/// Excluding the corridor a route arrives by leaves the door reachable from its other side, with no span rule involved.
+@Test func destinationDoorStaysReachableFromASideThatIsNotExcluded() throws {
+    let (_, search) = try newTestGraph()
+    var session = try plan(search, from: room(3), to: room(11))
+    try session.start()
+    let route = try #require(try session.reportUnavailable(.edges([9]), origin: room(3), now: at(0), search: search).route)
+    #expect(!edgeIDs(route).contains(9) && edgeIDs(route).contains(11))
+    #expect(!route.usesExcludedEdges)
+    #expect(route.path.nodeIDs.last == 11)
+    // With both approaches reported, nothing opens the door: the recorded direction runs into it.
+    #expect(try session.reportUnavailable(.edges([11]), origin: room(3), now: at(1), search: search) == .keptRoute(.blockedByExclusions))
 }
 
 @Test func aSpanCannotBeCrossed() throws {
@@ -999,6 +978,8 @@ private func roomsOnRealRoute(_ graph: MapGraph, _ search: RouteSearch) throws -
     let out = try #require(try deadEnd.rerouteFromHere(origin: room(11), now: at(1), search: search).route)
     #expect(edgeIDs(out).contains(9) && !edgeIDs(out).contains(11))
     #expect(walksOnlyAgainstTravel(deadEnd, out))
+    #expect(out.usesExcludedEdges)
+    #expect(!onward.usesExcludedEdges)
     #expect(out.path.nodeIDs.last == 15)
 }
 
@@ -1010,8 +991,9 @@ private func roomsOnRealRoute(_ graph: MapGraph, _ search: RouteSearch) throws -
     let walked = try #require(search.reroute(from: origin, to: destination, constraints: excluded, pickedLabels: [], spanTravel: travel).path)
     #expect(walked.halfEdges.first == RoutePath.HalfEdge(edgeID: 23, part: 0, forward: false))
     let stepFree = Constraints(stepFree: true, excludedEdges: [23])
-    #expect(search.reroute(from: origin, to: destination, constraints: stepFree, pickedLabels: [], spanTravel: travel).path == nil)
-    #expect(search.reroute(from: origin, to: destination, constraints: stepFree, pickedLabels: [], spanTravel: travel) == .blockedByExclusions)
+    // The failure names the relaxation that would really find the walk back.
+    #expect(search.reroute(from: origin, to: destination, constraints: stepFree, pickedLabels: [], spanTravel: travel)
+        == .noRouteUnderConstraints([.stepFree]))
 }
 
 @Test func forwardTravelOnAnExcludedEdgeIsNeverAllowed() throws {
@@ -1139,30 +1121,114 @@ private func roomsOnRealRoute(_ graph: MapGraph, _ search: RouteSearch) throws -
     #expect(session.destinationPoint == MapPoint(x: 16, y: 0))
 }
 
-/// IOPE-1 keeps the entrance it selected, so a blocked door fails every later search rather than choosing another door.
-/// The route ends outside the door, so reporting it doesn't mark the route blocked. Replanning is the recovery.
-@Test func aReportedSelectedEntranceIsNeverRoutedTo() throws {
+/// The destination is the outside of the door, so with no other door to use, a locked one changes nothing about the walk.
+@Test func aBlockedOnlyDoorStaysTheDestination() throws {
     let (graph, search) = try newTestGraph()
-    let resolver = EndpointResolver(graph: graph, search: search)
     let origin = gps(24, 1)
-    guard case .resolved(let building) = resolver.resolve(buildingID: "B", from: origin.endpoint) else {
+    guard case .resolved(let building) = EndpointResolver(graph: graph, search: search).resolve(buildingID: "B", from: origin.endpoint) else {
         Issue.record("building B didn't resolve"); return
     }
     let door = try #require(building.endpoint.entranceEdgeID)
     var session = try plan(search, from: origin, to: building, positioning: withGPS)
     try session.start()
-    #expect(try session.reportUnavailable(.edges([door]), origin: origin, now: at(0), search: search) == .recorded)
-    #expect(!session.activeRouteBlocked)
-    #expect(try session.rerouteFromHere(origin: gps(17, 1), now: at(1), search: search) == .keptRoute(.unresolvedEndpoint))
-    #expect(session.routeHistory.count == 1)
+    #expect(try session.reportUnavailable(.edges([door]), origin: nil, now: at(0), search: search) == .recorded)
+    #expect(!session.activeRouteBlocked && !session.isHeld(at: at(1)))
+    let route = try #require(try session.rerouteFromHere(origin: gps(17, 1), now: at(1), search: search).route)
+    #expect(route.path.destinationPoint == session.destinationPoint)
+    #expect(!edgeIDs(route).contains(door))
     #expect(session.destination == building)
-    try session.cancel()
-    #expect(session.state == .ended)
-    // Replanning picks another door, or none, under the new trip's own exclusions.
-    let filtered = Constraints(excludedEdges: [door])
-    if case .resolved(let replanned) = resolver.resolve(buildingID: "B", from: origin.endpoint, constraints: filtered) {
-        #expect(replanned.endpoint.entranceEdgeID != door)
+}
+
+/// Real map, because GGBL is the building with several marked entrances.
+private func sessionToGGBL() throws -> (session: Session, search: RouteSearch, origin: ResolvedEndpoint, door: Int) {
+    let (graph, search) = try loadFinder("A2B_PACKAGE")
+    let outside = try #require(graph.edges.first { $0.kind == .outdoor })
+    let origin = ResolvedEndpoint(type: .outdoorPoint, endpoint: Endpoint(node: outside.fromNode), room: nil)
+    guard case .resolved(let building) = EndpointResolver(graph: graph, search: search).resolve(buildingID: "GGBL", from: origin.endpoint) else {
+        throw SessionError.unknownElement
     }
+    var session = try plan(search, from: origin, to: building, positioning: withGPS)
+    try session.start()
+    return (session, search, origin, try #require(building.endpoint.entranceEdgeID))
+}
+
+@Test func aBlockedSelectedDoorSwitchesToAnotherOne() throws {
+    var (session, search, origin, door) = try sessionToGGBL()
+    let (firstPoint, requested) = (session.destinationPoint, session.destination)
+    let route = try #require(try session.reportUnavailable(.edges([door]), origin: origin, now: at(0), search: search).route)
+    let newDoor = try #require(session.destination.endpoint.entranceEdgeID)
+    #expect(newDoor != door)
+    #expect(session.destinationPoint != firstPoint)
+    #expect(route.path.destinationPoint == session.destinationPoint)
+    #expect(session.destination.type == requested.type && session.destination.room == requested.room)
+    #expect(!session.activeRouteBlocked)
+    // It holds on the next reroute too, rather than flipping back or re-choosing.
+    #expect(try session.rerouteFromHere(origin: origin, now: at(1), search: search).route != nil)
+    #expect(session.destination.endpoint.entranceEdgeID == newDoor)
+}
+
+@Test func aBlockedSelectedDoorWaitsForAnOriginThenSwitches() throws {
+    var (session, search, origin, door) = try sessionToGGBL()
+    #expect(try session.reportUnavailable(.edges([door]), origin: nil, now: at(0), search: search) == .keptRoute(.noKnownOrigin))
+    #expect(session.activeRouteBlocked)
+    #expect(session.destination.endpoint.entranceEdgeID == door)
+    #expect(try session.rerouteBlockedRoute(origin: origin, now: at(1), search: search).route != nil)
+    #expect(session.destination.endpoint.entranceEdgeID != door)
+}
+
+@Test func aFailedSearchLeavesTheBlockedDoorAsTheDestination() throws {
+    var (session, search, _, door) = try sessionToGGBL()
+    let point = session.destinationPoint
+    #expect(try session.reportUnavailable(.edges([door]), origin: gps(20, -100), now: at(0), search: search) == .keptRoute(.unresolvedEndpoint))
+    #expect(session.destination.endpoint.entranceEdgeID == door)
+    #expect(session.destinationPoint == point)
+}
+
+@Test func switchingDoorRestartsTheFiveArrivalSeconds() throws {
+    var (session, search, origin, door) = try sessionToGGBL()
+    func sample(_ time: Double) throws {
+        try session.arrivalGPS(point: session.destinationPoint, accuracyM: 5, sampledAt: time, receivedAt: time)
+    }
+    for time in [0.0, 2, 4] { try sample(time) }
+    _ = try session.reportUnavailable(.edges([door]), origin: origin, now: at(0), search: search)
+    try sample(5)
+    #expect(session.state != .arrived)
+    try sample(7); try sample(9); try sample(9.9)
+    #expect(session.state != .arrived)
+    try sample(10)
+    #expect(session.state == .arrived)
+    #expect(session.arrivalResult?.destination == session.destination)
+}
+
+/// A clean route from outside the building wins, even when only the walk back would suit the picked profile.
+@Test func spanRuleIsALastResortForATargetedProfileToo() throws {
+    let (_, search) = try newTestGraph()
+    let path = try #require(search.reroute(from: Endpoint(node: 4), to: Endpoint(node: 15), constraints: Constraints(excludedEdges: [5]),
+                                           pickedLabels: [.allIndoor], spanTravel: [5: false]).path)
+    #expect(path.labels == [.standard])
+    #expect(!path.halfEdges.contains { $0.edgeID == 5 })
+}
+
+@Test func aClockMovingBackDoesNotSilenceReroutes() throws {
+    let (_, search) = try newTestGraph()
+    var limited = try deviated(search)
+    #expect(try limited.rerouteOffRoute(origin: gps(17, 1), now: at(4000), search: search).route != nil)
+    try limited.reportOffRoute(now: at(4001))
+    #expect(try limited.rerouteOffRoute(origin: gps(18, 1), now: at(400), search: search).route != nil)
+
+    var held = try deviated(search)
+    #expect(try held.rerouteOffRoute(origin: farOutdoors, now: at(4000), search: search) == .keptRoute(.unresolvedEndpoint))
+    #expect(held.isHeld(at: at(4059)))
+    #expect(!held.isHeld(at: at(400)))
+}
+
+@Test func attachOptionsDropsAPathThatEndsElsewhere() throws {
+    let (_, search) = try newTestGraph()
+    var session = try plan(search, from: room(3), to: room(15))
+    let elsewhere = try #require(search.baselineRoute(from: Endpoint(node: 3), to: Endpoint(node: 11), constraints: Constraints()).path)
+    session.attachOptions(offeredPaths: [elsewhere], baselineLabels: [], now: t0, search: search)
+    #expect(session.options.count == 1)
+    #expect(throws: SessionError.unknownOption) { try session.selectOption(elsewhere.pathID) }
 }
 
 /// IOPE-4's `edgeOccurrences` is the step-to-edges mapping real "Passage blocked" reports need.
@@ -1183,4 +1249,118 @@ private func roomsOnRealRoute(_ graph: MapGraph, _ search: RouteSearch) throws -
         #expect(session.constraints.excludedEdges.contains(half.edgeID))
         #expect(session.spanTravel[half.edgeID] == half.forward)
     }
+}
+
+// MARK: - Second review
+
+/// A path can carry several targeted labels, and the user's choice covers all of them.
+@Test func rerouteKeepsAvoidingStairsAlongsideAllIndoor() throws {
+    let (graph, search) = try loadFinder("A2B_FIXTURE")
+    let (origin, destination) = (Endpoint(node: try graph.node("DOW-201")), Endpoint(node: try graph.node("DOW-301")))
+    func kinds(_ labels: [SearchLabel]) throws -> [Edge.Kind] {
+        let path = try #require(search.reroute(from: origin, to: destination, constraints: Constraints(), pickedLabels: labels).path)
+        return try path.halfEdges.map { try graph.edge($0.edgeID).kind }
+    }
+    #expect(try kinds([.allIndoor]).contains(.stair))
+    #expect(try !kinds([.excludeStairs]).contains(.stair))
+    #expect(try !kinds([.allIndoor, .excludeStairs]).contains(.stair))
+}
+
+/// All-indoor can't apply from outdoors, but that shouldn't cost the user their other preference.
+@Test func anOutdoorOriginStillHonoursExcludeStairs() throws {
+    let (_, search) = try newTestGraph()
+    let path = try #require(search.reroute(from: Endpoint(x: 16, y: 1), to: Endpoint(node: 15), constraints: Constraints(),
+                                           pickedLabels: [.allIndoor, .excludeStairs]).path)
+    #expect(path.labels == [.excludeStairs])
+}
+
+/// Node 18 sits outside B's exit-only door and carries B's floor, but it isn't inside B or at the selected door.
+@Test func standingOutsideAnotherDoorIsNotAtTheDestination() throws {
+    let (graph, search) = try newTestGraph()
+    let origin = gps(24, 1)
+    guard case .resolved(let building) = EndpointResolver(graph: graph, search: search).resolve(buildingID: "B", from: origin.endpoint) else {
+        Issue.record("building B didn't resolve"); return
+    }
+    var session = try plan(search, from: origin, to: building, positioning: withGPS)
+    try session.start()
+    _ = try session.reportUnavailable(.edges([try #require(building.endpoint.entranceEdgeID)]), origin: nil, now: at(0), search: search)
+    let route = try #require(try session.rerouteFromHere(origin: room(18), now: at(1), search: search).route)
+    #expect(route.path.nodeIDs.last == 13)
+}
+
+/// The route is still known to be blocked, so being near it doesn't resolve anything.
+@Test func backOnABlockedRouteKeepsTheHoldAndCause() throws {
+    let (_, search) = try newTestGraph()
+    var session = try tracking(search)
+    #expect(try session.reportUnavailable(.edges([19]), origin: farOutdoors, now: at(0), search: search) == .keptRoute(.unresolvedEndpoint))
+    try session.reportBackOnRoute(now: at(1))
+    #expect(session.lastRerouteFailure == .unresolvedEndpoint)
+    #expect(session.isHeld(at: at(11)))
+    #expect(try session.rerouteBlockedRoute(origin: gps(17, 1), now: at(11), search: search) == .suppressed)
+
+    var deviatedSession = try deviated(search)
+    _ = try deviatedSession.reportUnavailable(.edges([19]), origin: farOutdoors, now: at(0), search: search)
+    try deviatedSession.reportOffRoute(now: at(70))
+    try deviatedSession.reportBackOnRoute(now: at(71))
+    #expect(deviatedSession.state == .tracking)
+}
+
+@Test func attachOptionsDropsAPathFromADifferentOrigin() throws {
+    let (_, search) = try newTestGraph()
+    var session = try plan(search, from: room(3), to: room(15))
+    let elsewhere = try #require(search.baselineRoute(from: Endpoint(node: 11), to: Endpoint(node: 15), constraints: Constraints()).path)
+    session.attachOptions(offeredPaths: [elsewhere], baselineLabels: [], now: t0, search: search)
+    #expect(session.options.count == 1)
+}
+
+/// Goes through `attachOptions`, on a map where the outdoor way round is stepped, so an alternative shares both ends.
+@Test func attachOptionsDropsASteppedPathForAStepFreeTrip() throws {
+    let base = reroutingGraph()
+    let graph = MapGraph(nodes: base.nodes, edges: base.edges.map { $0.edgeID == 19 ? $0.with(stepFree: false) : $0 }, floors: base.floors,
+                         landings: base.landings, checksum: base.checksum, directory: base.directory)
+    let search = try RouteSearch.build(graph).get()
+    var session = try plan(search, from: room(3), to: room(15), constraints: Constraints(stepFree: true))
+    let request = try #require(AlternativeRequest(mostlyOutdoor: true))
+    let stepped = try #require(search.alternativeRoutes(from: Endpoint(node: 3), to: Endpoint(node: 15), constraints: Constraints(),
+                                                        baseline: session.activeRoute.path, request: request).paths.first)
+    #expect(stepped.halfEdges.contains { $0.edgeID == 19 })
+    #expect(stepped.destinationPoint == session.destinationPoint)
+    session.attachOptions(offeredPaths: [stepped], baselineLabels: [], now: t0, search: search)
+    #expect(session.options.count == 1)
+    #expect(throws: SessionError.unknownOption) { try session.selectOption(stepped.pathID) }
+}
+
+/// Positioned on both kinds of leg, so only the change of kind can send a tracked session back to `started`.
+@Test func aRerouteToAPositionedLegOfAnotherKindStillNeedsItsOwnCheck() throws {
+    let (_, search) = try newTestGraph()
+    var session = try plan(search, from: gps(16, 1), to: room(15), positioning: Session.Positioning(outdoor: true, indoor: true))
+    try session.start()
+    try session.gpsFix(accuracyM: 5, distanceToLegM: 1)
+    #expect(try session.rerouteFromHere(origin: room(3), now: at(1), search: search).route != nil)
+    #expect(session.leg == .indoor(positioningEnabled: true))
+    #expect(session.state == .started)
+}
+
+/// Within 5 m along the way back counts as reached, as it would on any other edge.
+@Test func theDestinationCheckSeesTheWalkOut() throws {
+    let (_, search) = try newTestGraph()
+    #expect(search.reroute(from: Endpoint(node: 23), to: Endpoint(node: 20), constraints: Constraints(excludedEdges: [23]),
+                           pickedLabels: [], spanTravel: [23: true]) == .destinationReached)
+}
+
+@Test func standingAtAnotherDoorAdoptsItAsTheDestination() throws {
+    var (session, search, _, door) = try sessionToGGBL()
+    let (graph, _) = try loadFinder("A2B_PACKAGE")
+    let other = try #require(graph.edges.first { $0.transitionType == .entrance && $0.edgeID != door && !$0.exitOnly })
+    let origin = ResolvedEndpoint(type: .outdoorPoint, endpoint: Endpoint(node: other.toNode), room: nil)
+    #expect(try session.reportUnavailable(.edges([door]), origin: origin, now: at(0), search: search) == .atDestination)
+    #expect(session.destination.endpoint.entranceEdgeID == other.edgeID)
+    #expect(session.state != .arrived)
+}
+
+@Test func beingInsideTheBuildingKeepsTheSelectedDoor() throws {
+    var (session, search, _, door) = try sessionToGGBL()
+    let (graph, _) = try loadFinder("A2B_PACKAGE")
+    #expect(try session.reportUnavailable(.edges([door]), origin: room(try graph.node("GGBL-1640")), now: at(0), search: search) == .atDestination)
+    #expect(session.destination.endpoint.entranceEdgeID == door)
 }

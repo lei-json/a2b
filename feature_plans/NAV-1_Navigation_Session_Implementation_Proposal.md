@@ -75,8 +75,8 @@ The `NavigationSession` value stores:
 | Property | Purpose |
 | --- | --- |
 | `id` | Stable UUID created by `plan`; also each route's `tripID`. |
-| `destination` | The `ResolvedEndpoint`, fixed for the trip and never supplied by a reroute caller. |
-| `destinationPoint` | The route's actual endpoint, which GPS arrival measures against; fixed through option changes and rerouting. |
+| `destination` | The `ResolvedEndpoint`, never supplied by a reroute caller; fixed for the trip, unless a blocked selected entrance gives way to another door. |
+| `destinationPoint` | The route's actual endpoint, which GPS arrival measures against; fixed through option changes and rerouting, unless a blocked selected entrance gives way to another door. |
 | `indoorPositioningMode`, `arrivalResult` | Whether an indoor arrival signal can end the trip (`manual`, `suggest` or `automatic`), and the in-memory record of a completed arrival. |
 | `constraints` | Step-free and width from planning; exclusions accumulate here. |
 | `state` | Current lifecycle state. |
@@ -85,7 +85,7 @@ The `NavigationSession` value stores:
 | `options`, `optionLabels`, `selectedPathID`, `pickedLabels` | Offered routes with the baseline first, effective labels by `pathID`, the picked option, and its labels. Reroutes never overwrite them. |
 | `stepIndex` | Progress through manual guidance on the active leg. |
 | `holdUntil`, `isHeld(at:)` | When the reroute hold ends; a hold is over at exactly 60 s. |
-| `lastRerouteFailure` | The specific cause; clears on a new route, a return to the old route, a leg change or `atDestination`. |
+| `lastRerouteFailure` | The specific cause; clears on a new route, a return to the old route unless that route is known to be blocked, a leg change or `atDestination`. |
 | `activeRouteBlocked` | A newly reported element is on the active route; clears when a route is installed. |
 | `lastRerouteAt` | Start of the 10 s window for automatic reroutes. |
 | `spanTravel` | Direction of travel on each individually excluded edge that was on the active route, for walking out of a blocked span. The first recorded direction stays. |
@@ -106,7 +106,7 @@ Planning records a `plan` event. Selecting an offered option records `selectOpti
 | `advanceStep` | Started leg with positioning disabled | Increments `stepIndex`, records `stepAdvanced`, and remains started. |
 | `advanceLeg` | Started, tracking, or deviated; outdoor or indoor | Replaces the active leg using the session's flags, resets step progress, clears the hold and failure, and enters started. |
 | `reportOffRoute` | Tracking; a no-op while held or already deviated | Enters deviated. |
-| `reportBackOnRoute` | Started, tracking, or deviated; a no-op with no active hold, no stored failure and not deviated | Clears the hold and failure; returns to tracking from deviated, otherwise records a same-state event. |
+| `reportBackOnRoute` | Started, tracking, or deviated; a no-op with no active hold, no stored failure and not deviated | Clears the hold and failure, unless the route is known to be blocked; returns to tracking from deviated, otherwise records a same-state event. |
 | `rerouteOffRoute` | Deviated | Automatic. Gated by the 10 s limit and the hold, which is waived if an origin is now known after a `noKnownOrigin` hold. With no origin, sets the hold and records `noKnownOrigin` without searching. |
 | `rerouteBlockedRoute` | Started, tracking, or deviated, while `activeRouteBlocked` | Automatic retry from an outdoor point, gated the same way. |
 | `rerouteFromHere` | Started, tracking, or deviated | Manual, from a GPS point or picked room. Never delayed. |
@@ -117,7 +117,7 @@ Planning records a `plan` event. Selecting an offered option records `selectOpti
 | `arrive(by:)` | Started, tracking, deviated, or paused; user action only | Enters arrived and turns positioning off. Planned trips are rejected; arrived or ended trips ignore repeated signals. |
 | `arrivalGPS` | Started, tracking, or deviated, for an outdoor destination | Records `arrivalRule` after valid fixes within 15 m of `destinationPoint` for 5 continuous seconds. Anything else resets the interval. |
 | `indoorArrivalSignal` | Not paused, for an indoor destination in automatic mode | Records `arrivalRule` from the future LOC-A2 signal. |
-| `finishArrival` / `cancel` | Arrived / planned, started, tracking, deviated or paused | Ends after the arrival screen, or ends a session as cancelled. |
+| `finishArrival` / `cancel` | Arrived / planned, started, tracking, deviated or paused | Ends after the arrival screen, or ends a session as cancelled. An arrived trip can't be cancelled. |
 
 Reroute operations return a `RerouteResult`: `switched(route)`, `atDestination`, `suppressed`, `recorded` or `keptRoute(failure)`. After a reroute, a session in `tracking` or `deviated` stays in `tracking` if it kept the old route or the new first leg is positioned and the same kind; everything else goes to `started`, so a reroute never skips a leg's accuracy check.
 
@@ -132,7 +132,7 @@ Reroute operations return a `RerouteResult`: `switched(route)`, `atDestination`,
 
 The session receives manual confirmation through `arrive(by: .userArrived)`, GPS through `arrivalGPS`, and the future LOC-A2 signal through `indoorArrivalSignal`. All share one guarded arrival operation. Automatic arrival records `arrivalRule`; manual confirmation records `userArrived`.
 
-`plan` takes the IOPE-1 resolved destination, and sets `destinationPoint` from the planned baseline's `RoutePath.destinationPoint`. The original coordinate request remains in the resolved destination; the route supplies the actual snapped point or selected entrance. The session does not snap again, and its arrival point remains fixed through option changes and rerouting. GPS accuracy must be 0–20 m, sample gaps and sample age at most 2 s, and time must advance. Leaving the radius, missing or invalid readings, gaps, and pauses reset the five-second interval. Successful arrival records an in-memory result for either endpoint type; cancellation before arrival records none. Persistent storage and UI integration are deferred.
+`plan` takes the IOPE-1 resolved destination, and sets `destinationPoint` from the planned baseline's `RoutePath.destinationPoint`. The original coordinate request remains in the resolved destination; the route supplies the actual snapped point or selected entrance. The session does not snap again, and its arrival point remains fixed through option changes and rerouting, unless a selected entrance is reported blocked and another door takes over. GPS accuracy must be 0–20 m, sample gaps and sample age at most 2 s, and time must advance. Leaving the radius, missing or invalid readings, gaps, and pauses reset the five-second interval. Successful arrival records an in-memory result for either endpoint type; cancellation before arrival records none. Persistent storage and UI integration are deferred.
 
 ## Implementation layout
 
