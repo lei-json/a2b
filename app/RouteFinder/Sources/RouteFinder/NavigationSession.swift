@@ -11,6 +11,15 @@ public struct NavigationSession: Sendable {
         case indoor(positioningEnabled: Bool)
     }
 
+    public enum IndoorPositioningMode: Sendable {
+        case manual, suggest, automatic
+    }
+
+    public struct ArrivalResult: Sendable, Equatable {
+        public let sessionID: UUID
+        public let destination: ResolvedEndpoint
+    }
+
     public enum Trigger: String, Sendable {
         case plan, selectOption, go, gpsAccurate, indoorPositionConfident
         case stepAdvanced, legEnded, offRouteConfirmed, backOnRoute, rerouteRequested
@@ -31,6 +40,14 @@ public struct NavigationSession: Sendable {
         case inaccurateFix
     }
 
+    /// Retains the IOPE-1 request; coordinate requests can differ from the routed endpoint.
+    public let destination: ResolvedEndpoint
+    public let destinationPoint: MapPoint
+    public var indoorPositioningMode: IndoorPositioningMode
+    public private(set) var arrivalResult: ArrivalResult?
+    private var arrivalStartedAt: TimeInterval?
+    private var lastGPSAt: TimeInterval?
+
     public let id: UUID
     public private(set) var state: State = .planned
     public private(set) var leg: Leg
@@ -42,8 +59,16 @@ public struct NavigationSession: Sendable {
     private let options: Set<String>
     private var pausedState: State?
 
-    /// Planning creates the session ID and leaves all positioning stopped.
-    public init(id: UUID = UUID(), baselineRouteID: String, options: Set<String> = [], firstLeg: Leg) {
+    /// Planning takes routingDestination from the planned RoutePath.destinationPoint, without snapping again.
+    public init(id: UUID = UUID(), baselineRouteID: String, options: Set<String> = [], firstLeg: Leg,
+                destination: ResolvedEndpoint, routingDestination: MapPoint,
+                indoorPositioningMode: IndoorPositioningMode = .manual) throws {
+        guard routingDestination.x.isFinite, routingDestination.y.isFinite else {
+            throw SessionError.invalidOperation
+        }
+        self.destination = destination
+        destinationPoint = routingDestination
+        self.indoorPositioningMode = indoorPositioningMode
         self.id = id
         routeID = baselineRouteID
         routeHistory = [baselineRouteID]
@@ -134,6 +159,7 @@ public struct NavigationSession: Sendable {
         guard [.started, .tracking, .deviated, .rerouting].contains(state) else {
             throw SessionError.invalidOperation
         }
+        resetArrivalCountdown()
         pausedState = state
         try move(to: .paused, trigger: .appSuspended)
     }
@@ -146,8 +172,50 @@ public struct NavigationSession: Sendable {
 
     /// NAV-6 owns the arrival decision; the session accepts only its signal or the user's explicit action.
     public mutating func arrive(by trigger: Trigger) throws {
-        guard trigger == .arrivalRule || trigger == .userArrived else { throw SessionError.invalidOperation }
+        guard trigger == .userArrived else { throw SessionError.invalidOperation }
+        try acceptArrival(trigger: trigger)
+    }
+
+    /// LOC-A2 owns the indoor evidence; suggest mode must never end a trip automatically.
+    public mutating func indoorArrivalSignal() throws {
+        guard destination.type == .indoorRoom, indoorPositioningMode == .automatic,
+              state != .paused else { return }
+        try acceptArrival(trigger: .arrivalRule)
+    }
+
+    /// Times use the same monotonic clock; missing samples cannot count as evidence of remaining nearby.
+    public mutating func arrivalGPS(point: MapPoint?, accuracyM: Double, sampledAt: TimeInterval,
+                                    receivedAt: TimeInterval) throws {
+        guard destination.type == .outdoorPoint,
+              [.started, .tracking, .deviated, .rerouting].contains(state) else { return }
+        guard let point, point.x.isFinite, point.y.isFinite,
+              accuracyM.isFinite, (0...20).contains(accuracyM),
+              sampledAt.isFinite, receivedAt.isFinite,
+              (0...2).contains(receivedAt - sampledAt),
+              lastGPSAt.map({ sampledAt > $0 }) ?? true,
+              hypot(point.x - destinationPoint.x, point.y - destinationPoint.y) <= 15 else {
+            resetArrivalCountdown()
+            return
+        }
+        if let lastGPSAt, sampledAt - lastGPSAt > 2 { resetArrivalCountdown() }
+        if arrivalStartedAt == nil { arrivalStartedAt = sampledAt }
+        lastGPSAt = sampledAt
+        if let arrivalStartedAt, sampledAt - arrivalStartedAt >= 5 {
+            try acceptArrival(trigger: .arrivalRule)
+        }
+    }
+
+    private mutating func resetArrivalCountdown() {
+        arrivalStartedAt = nil
+        lastGPSAt = nil
+    }
+
+    private mutating func acceptArrival(trigger: Trigger) throws {
+        guard state != .arrived, state != .ended else { return }
+        guard state != .planned else { throw SessionError.invalidOperation }
         try move(to: .arrived, trigger: trigger)
+        arrivalResult = ArrivalResult(sessionID: id, destination: destination)
+        resetArrivalCountdown()
     }
 
     public mutating func finishArrival() throws { try move(to: .ended, trigger: .arrivalScreenDismissed) }
@@ -165,9 +233,9 @@ public struct NavigationSession: Sendable {
         case (.planned, .started), (.planned, .ended),
              (.started, .tracking), (.started, .rerouting), (.started, .arrived), (.started, .paused), (.started, .started),
              (.tracking, .started), (.tracking, .deviated), (.tracking, .rerouting), (.tracking, .paused), (.tracking, .arrived),
-             (.deviated, .tracking), (.deviated, .rerouting), (.deviated, .paused),
+             (.deviated, .tracking), (.deviated, .rerouting), (.deviated, .paused), (.deviated, .arrived),
              (.rerouting, .tracking), (.rerouting, .started), (.rerouting, .paused), (.rerouting, .arrived),
-             (.paused, .started), (.paused, .tracking), (.paused, .deviated), (.paused, .rerouting), (.paused, .ended),
+             (.paused, .started), (.paused, .tracking), (.paused, .deviated), (.paused, .rerouting), (.paused, .ended), (.paused, .arrived),
              (.arrived, .ended): true
         default: false
         }

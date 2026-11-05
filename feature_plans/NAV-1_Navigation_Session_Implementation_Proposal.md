@@ -13,7 +13,7 @@ The implementation lives in the existing Swift `RouteFinder` package as a platfo
 - A session moves only along the transitions in its transition table.
 - Positioning is false before `start`, after arrival, and after ending. During an active leg, it is enabled only when that leg's `positioningEnabled` setting is true; pausing disables it.
 - Every state transition records its source state, destination state, and trigger.
-- Arrival is accepted only from the arrival-rule signal or the user's explicit arrival action.
+- Arrival uses NAV-6 validation: manual confirmation for either endpoint type, valid GPS within 15 m for 5 continuous seconds for outdoor points, or the future LOC-A2 signal for indoor rooms in automatic mode. Routing proximity alone never completes a trip.
 - Outdoor and indoor positioning inputs are gated by their accuracy thresholds; manual guidance advances steps without entering `tracking`.
 
 ## State model
@@ -37,6 +37,7 @@ stateDiagram-v2
     deviated --> tracking: backOnRoute
     deviated --> rerouting: rerouteRequested
     deviated --> paused: appSuspended
+    deviated --> arrived: arrivalRule / userArrived
     rerouting --> tracking: rerouteSucceeded / rerouteFailed
     rerouting --> started: rerouteSucceeded / rerouteFailed
     rerouting --> arrived: arrivalRule / userArrived
@@ -46,10 +47,11 @@ stateDiagram-v2
     paused --> deviated: resumed
     paused --> rerouting: resumed
     paused --> ended: cancelled
+    paused --> arrived: userArrived
     arrived --> ended: arrivalScreenDismissed
 ```
 
-The legal transition set is enforced centrally by `move(to:trigger:)`. The operation-level guards additionally ensure that a transition has a valid cause: for example, `gpsFix` can only be submitted while started on a positioned outdoor leg, and `arrive(by:)` accepts only `arrivalRule` or `userArrived`.
+The legal transition set is enforced centrally by `move(to:trigger:)`. The operation-level guards additionally ensure that a transition has a valid cause: for example, `gpsFix` can only be submitted while started on a positioned outdoor leg, and `arrive(by:)` accepts only `userArrived`. Callers cannot submit `arrivalRule` directly; `arrivalGPS` and `indoorArrivalSignal` validate automatic inputs before recording that trigger.
 
 | State | Positioning | Meaning and exits |
 | --- | --- | --- |
@@ -94,7 +96,7 @@ Planning records a `plan` event. Selecting an offered option records `selectOpti
 | `rerouteSucceeded` | Rerouting | Replaces the active route, appends it to history, selects the new leg's guidance state, and clears the hold. |
 | `rerouteFailed` | Rerouting | Keeps the current route, sets the hold, and returns to the current leg's guidance state. |
 | `pause` / `resume` | Active state / paused | Pausing remembers the prior state and turns positioning off; resuming restores that state. |
-| `arrive(by:)` | Started, tracking, deviated, or rerouting; arrival-rule signal or user action | Enters arrived and turns positioning off. Other triggers are rejected. |
+| `arrive(by:)` | Started, tracking, deviated, rerouting, or paused; user action only | Enters arrived and turns positioning off. Planned trips are rejected; arrived or ended trips ignore repeated signals. |
 | `finishArrival` / `cancel` | Arrived / planned or paused | Ends after the arrival screen, or ends a session as cancelled. |
 
 ## Leg guidance and positioning
@@ -106,7 +108,9 @@ Planning records a `plan` event. Selecting an offered option records `selectOpti
 - A manual indoor or outdoor leg leaves positioning off. `advanceStep()` updates its manual progress while the state stays `started`.
 - Positioning is exposed as the derived `positioningRuns` property. It is true only in an active state (`started`, `tracking`, `deviated`, or `rerouting`) and when the active leg enables it. It is false in planned, paused, arrived, and ended.
 
-The session receives the arrival-rule signal and the user's explicit arrival action through `arrive(by:)`. Both are represented by distinct triggers in the event log.
+The session receives manual confirmation through `arrive(by: .userArrived)`, GPS through `arrivalGPS`, and the future LOC-A2 signal through `indoorArrivalSignal`. All share one guarded arrival operation. Automatic arrival records `arrivalRule`; manual confirmation records `userArrived`.
+
+Planning requires the IOPE-1 resolved destination and `routingDestination` from the planned `RoutePath.destinationPoint`. The original coordinate request remains in the resolved destination; the route supplies the actual snapped point or selected entrance. The session does not snap again, and its arrival point remains fixed through option changes and rerouting. GPS accuracy must be 0–20 m, sample gaps and sample age at most 2 s, and time must advance. Leaving the radius, missing or invalid readings, gaps, and pauses reset the five-second interval. Successful arrival records an in-memory result for either endpoint type; cancellation before arrival records none. Persistent storage and UI integration are deferred.
 
 ## Implementation layout
 
