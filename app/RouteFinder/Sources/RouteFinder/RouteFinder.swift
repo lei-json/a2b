@@ -111,6 +111,11 @@ public struct RouteMetrics: Sendable, Hashable {
     public let distanceMM: Int
     public let outdoorTimeMS: Int
     public let floorChanges: Int
+    /// Flights walked; `RouteCandidate` scores these, separately from floor changes.
+    public let stairs: Int
+    /// Rides: consecutive elevator edges are one, because the search may stop at floors where costs tie.
+    public let elevators: Int
+    public let connectors: Int
     public let buildings: [String]
 }
 
@@ -142,9 +147,11 @@ public enum Outcome: Sendable, Hashable {
 /// makes `RouteFinder.RoutePath` unreachable from files that also import SwiftUI.
 public struct RouteSearch: Sendable {
     let index: RouteIndex
+    /// Instructions and route records read what the index leaves out: names, bearings and the room directory.
+    let graph: MapGraph
 
     public static func build(_ graph: MapGraph) -> Result<RouteSearch, RouteIndexError> {
-        RouteIndex.build(graph).map(RouteSearch.init)
+        RouteIndex.build(graph).map { RouteSearch(index: $0, graph: graph) }
     }
 
     /// Every entrance and connector end on the building's side; exit-only entrances cannot be goals, because a user
@@ -569,6 +576,7 @@ public struct RouteSearch: Sendable {
         }
         visit(halves[0].from)
         for half in halves { visit(half.to) }
+        let kinds = halves.map { index.edges[$0.edge].kind }
         let metrics = RouteMetrics(
             timeMS: halves.reduce(0) { $0 + $1.cost },
             distanceMM: halves.reduce(0) { $0 + $1.lengthMM },
@@ -580,6 +588,9 @@ public struct RouteSearch: Sendable {
                 let kind = index.edges[half.edge].kind
                 return total + (kind == .stair || kind == .elevator ? 1 : 0)
             },
+            stairs: kinds.count { $0 == .stair },
+            elevators: kinds.indices.count { kinds[$0] == .elevator && ($0 == 0 || kinds[$0 - 1] != .elevator) },
+            connectors: kinds.count { $0 == .connector },
             buildings: buildings)
         let goal = halves[halves.count - 1].to
         let destinationPoint = MapPoint(x: Double(trip.xMM(goal)) / 1000, y: Double(trip.yMM(goal)) / 1000)
