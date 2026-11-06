@@ -84,7 +84,7 @@ The `NavigationSession` value stores:
 | `leg` | Outdoor or indoor guidance and whether positioning is enabled for it, derived from the route and the planning flags. |
 | `activeRoute`, `routeHistory` | Active `Route` and ordered records used; old records stay unchanged and the baseline is always included. |
 | `options`, `optionLabels`, `selectedPathID`, `pickedLabels` | Offered routes with the baseline first, effective labels by `pathID`, the picked option, and its labels. Reroutes never overwrite them. |
-| `stepIndex` | Progress through manual guidance on the active leg. |
+| `stepIndex` | Progress through `activeRoute.instructions`, across every leg. |
 | `holdUntil`, `isHeld(at:)` | When the reroute hold ends; a hold is over at exactly 60 s. |
 | `lastRerouteFailure` | The specific cause; clears on a new route, a return to the old route unless that route is known to be blocked, a leg change or `atDestination`. |
 | `activeRouteBlocked` | A newly reported element is on the active route; clears when a route is installed. |
@@ -104,8 +104,8 @@ Planning records a `plan` event. Selecting an offered option records `selectOpti
 | `start` | Planned state | Enters `started` with trigger `go`. |
 | `gpsFix` | Started outdoor leg with positioning enabled | Requires accuracy ≤20 m and distance to leg ≤30 m; then enters tracking. Invalid or misplaced fixes are rejected without transition. |
 | `indoorPosition` | Started indoor leg with positioning enabled | Requires confidence ≥0.8; then enters tracking. |
-| `advanceStep` | Started leg with positioning disabled | Increments `stepIndex`, records `stepAdvanced`, and remains started. |
-| `advanceLeg` | Started, tracking, or deviated; outdoor or indoor | Replaces the active leg using the session's flags, resets step progress, clears the hold and failure, and enters started. |
+| `advanceStep` | Started leg with positioning disabled, before the last step | Increments `stepIndex`, records `stepAdvanced`, and remains started. A tap past a leg's last step also ends that leg. |
+| `advanceLeg` | Started, tracking, or deviated; outdoor or indoor | Replaces the active leg using the session's flags, jumps to the first step of the next leg of that kind if one is ahead, clears the hold and failure, and enters started. |
 | `reportOffRoute` | Tracking; a no-op while held or already deviated | Enters deviated. |
 | `reportBackOnRoute` | Started, tracking, or deviated; a no-op with no active hold, no stored failure and not deviated | Clears the hold and failure, unless the route is known to be blocked; returns to tracking from deviated, otherwise records a same-state event. |
 | `rerouteOffRoute` | Deviated | Automatic. Gated by the 10 s limit and the hold, which is waived if an origin is now known after a `noKnownOrigin` hold. With no origin, sets the hold and records `noKnownOrigin` without searching. |
@@ -118,6 +118,8 @@ Planning records a `plan` event. Selecting an offered option records `selectOpti
 | `arrive(by:)` | Started, tracking, deviated, or paused; user action only | Enters arrived and turns positioning off. Planned trips are rejected; arrived or ended trips ignore repeated signals. |
 | `arrivalGPS` | Started, tracking, or deviated, for an outdoor destination | Records `arrivalRule` after valid fixes within 15 m of `destinationPoint` for 5 continuous seconds. Anything else resets the interval. |
 | `indoorArrivalSignal` | Not paused, for an indoor destination in automatic mode | Records `arrivalRule` from the future LOC-A2 signal. |
+| `undoArrival` | Arrived | Returns to started on the final step, clears `arrivalResult` and records nothing. An outdoor destination re-arms only after GPS leaves the 15 m radius. |
+| `receive` | Started, tracking or deviated on a positioned outdoor leg | Takes a `LocationFix`: starts tracking on a good fix, moves outdoor steps forward and feeds `arrivalGPS`. Bad fixes change nothing, and it never ends a leg. |
 | `finishArrival` / `cancel` | Arrived / planned, started, tracking, deviated or paused | Ends after the arrival screen, or ends a session as cancelled. An arrived trip can't be cancelled. |
 
 Reroute operations return a `RerouteResult`: `switched(route)`, `atDestination`, `suppressed`, `recorded` or `keptRoute(failure)`. After a reroute, a session in `tracking` or `deviated` stays in `tracking` if it kept the old route or the new first leg is positioned and the same kind; everything else goes to `started`, so a reroute never skips a leg's accuracy check.

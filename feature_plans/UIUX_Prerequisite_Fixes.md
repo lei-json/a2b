@@ -1,6 +1,6 @@
 # UI/UX Prerequisites: Things to Fix
 
-Nov 5, 2026 · Checked against `master` at `84b9c4a` · Fixes on stacked branches from `fix/ui-instructions` to `fix/ui-search`
+Nov 5, 2026 · Checked against `master` at `84b9c4a` · Fixes on `fix/ui-search`, one commit per area
 
 Everything in the Status table is done except entrance and connector names, with 262 tests passing on the CI recipe. The sections below keep each item's original problem statement. See "Found while fixing" for what the UI still has to plan around.
 

@@ -8,7 +8,7 @@ IOPE-4 is implemented as `InstructionSynthesizer.instructions(for:in:)` in the R
 
 ## Output model
 
-`RouteInstruction` carries a semantic `InstructionKind`, display text, route-edge occurrence indexes, rounded distance in metres, and an optional floor label. The occurrence indexes reference the ordered route half-edges rather than edge IDs, since split segments and repeated traversals can share an edge ID.
+`RouteInstruction` carries a semantic `InstructionKind`, display text, route-edge occurrence indexes, distance in metres rounded to 5 m, unrounded time, an optional floor label and floor ID, and a room-number landmark. The occurrence indexes reference the ordered route half-edges rather than edge IDs, since split segments and repeated traversals can share an edge ID.
 
 `InstructionKind` includes start and arrival, merged progress, angle-classified turns, stairs and elevator, entrance, building entry and exit, and connector crossing. Building-change wording is attached to the step for the edge that crosses the building boundary. This avoids adding a second step that would claim the same route edge.
 
@@ -53,4 +53,4 @@ Connector edges generate one “take the connector” step that names the buildi
 
 ## Verification
 
-`swift build` completed successfully for `app/RouteFinder` after the implementation. The implementation maps the acceptance criteria directly to route-order traversal, explicit start/arrive kinds, profile-aware building announcements, and junction-only angle bands.
+`InstructionTests.swift` checks real output for the trips to DOW-2001, DOW-2114 and others: walking order, one-sentence crossings, merging, rounding, coverage of every edge once, times summing to the route's, and no internal IDs in text. The implementation maps the acceptance criteria directly to route-order traversal, explicit start/arrive kinds, profile-aware building announcements, and junction-only angle bands.

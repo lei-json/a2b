@@ -27,7 +27,7 @@ Exhibit E-J is out of date, so this plan follows the story map and the technical
 | Inside a blocked span | When no route exists without it, anyone inside the span, including in a room, may walk out against the recorded direction of travel. Walking forward stays blocked. |
 | Destination door with an excluded approach | It stays reachable from any side that isn't excluded. With every approach reported, the result is `blockedByExclusions`. |
 | Undoing an exclusion | Not offered. Cancelling and replanning is the recovery, and an exclusion stays for the rest of the trip. This also rules out E-DA SH3's "Edit start or blockage". |
-| Baseline labels | A baseline keeps all-indoor and exclude-stairs but not mostly-outdoor. `rankRoutes` requests those two only when the user asks, while it requests mostly-outdoor on every run. |
+| Baseline labels | A baseline keeps exclude-stairs but not mostly-outdoor. `rankRoutes` requests exclude-stairs only when the user asks, while it requests mostly-outdoor on every run. Ranking now also requests all-indoor on every run, so `planTrip` keeps that label on a baseline only for Stay Indoors. |
 | Relaxing a constraint | The constraint is dropped only if a route is found, so a failed attempt never removes an accessibility rule. |
 | Already at the destination | The session never arrives on a reroute. NAV-6 is the only owner of arrival, for both destination types. |
 | Cancelling | Allowed from every active state, as 4.6.8's `end` already implies. |
@@ -89,7 +89,7 @@ Two rules from the proposal become enforced rather than conventions: only the se
 | `packageChecksum` | Stands in for `package_version` until VCN-5 exposes the version string |
 | `createdAt` | The `now` passed to the call |
 
-**Left out on purpose:** full `legs` and the remaining metrics (IOPE-3), and `instructions` (IOPE-4).
+**Left out on purpose:** full `legs` and the remaining metrics (IOPE-3), and `instructions` (IOPE-4). All three have since landed.
 
 ## Session changes
 
@@ -363,9 +363,9 @@ This covers multi-edge reports, GPS origins and picked rooms. The cost is that a
 
 ## Dependencies
 
-- **IOPE-4 for `edge_span`.** Real Passage blocked reports need a step-to-edges mapping that only instructions provide. IOPE-4 has landed, and `RouteInstruction.edgeOccurrences` provides it, but `stepIndex` still maps to nothing, so the caller has to pick the step.
+- **IOPE-4 for `edge_span`.** Real Passage blocked reports need a step-to-edges mapping that only instructions provide. IOPE-4 has landed, `RouteInstruction.edgeOccurrences` provides it, and `Route.edgeIDs(of:)` with `session.currentInstruction` now gives a step's edges.
 - **NAV-3** must follow the contract above.
-- **Planning wiring.** Planning must go through `rankRoutes`, not `rankedRoutes`, which hard-codes `allIndoor: true` and would force an all-indoor profile onto any baseline that happens to be indoor. `rankRoutes` also needs a change: it reduces alternatives to `RouteCandidate` values and returns IDs, so both the offered paths and `Alternatives.baselineLabels` are lost. This work defines the contract and tests it by calling `alternativeRoutes` directly. The change isn't part of this work and has no owner yet, and until it lands, nothing passes real ranking results to `attachOptions`.
+- **Planning wiring.** Done: `NavigationSession.planTrip` goes through ranking once and passes the offered paths and baseline labels to `attachOptions`. `rankedRoutes` is removed.
 
 ## Files changed
 

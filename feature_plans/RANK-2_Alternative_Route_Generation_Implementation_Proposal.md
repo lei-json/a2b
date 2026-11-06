@@ -10,21 +10,21 @@ The Route Finder remains the only component that constructs paths. It resolves t
 
 ## Inputs and result
 
-`RankingRequest` carries the request facts RANK-2 needs:
+`RouteRankingEngine.rankRoutes` takes the trip's `Preference` and `WeatherContext`, and `NavigationSession.planTrip` calls the same pipeline when it also needs the paths:
 
 | Input | Meaning |
 | --- | --- |
-| `preference` | `nil` when no preference is set; `.balanced` and `.stayIndoors` trigger alternatives. `.fastest` alone requests the baseline. |
-| `weatherTriggered` | True when the weather layer has decided that conditions trigger comparison. |
+| `preference` | `nil` when no preference is set; `.balanced` and `.stayIndoors` trigger alternatives. `.fastest` with no modifiers always requests the baseline alone. |
+| `weather` | Fresh weather above the discomfort threshold triggers comparison when no preference is set. An explicit Fastest blocks it. |
 | `fewerFloorChanges` | Enables the no-stairs targeted search when the selected preference asks for fewer floor changes. |
 
-The public operation is:
+The filter is:
 
 ```swift
-rankedRoutes(from:to:constraints:baseline:request:) -> [RoutePath]
+RouteSearch.distinctAlternatives(_ generated: [RoutePath], baseline: RoutePath) -> [RoutePath]
 ```
 
-The return value always begins with the supplied baseline. With no preference and no weather trigger, or with `.fastest` and no weather trigger, it contains only that baseline. A weather trigger generates alternatives regardless of preference; otherwise a non-Fastest preference does.
+The older public `rankedRoutes`, which only tests called, was removed so that there is one ranking path. The baseline is never filtered and is always offered.
 
 `RoutePath` now carries `RouteMetrics`: standard-cost time in milliseconds, total distance in millimetres, uncovered outdoor time in milliseconds, stair/elevator floor changes, and the ordered buildings visited. It also retains each half-edge's length for overlap calculation. These values are generated when RouteSearch materializes a result, using the standard cost stored on each traversed half-edge rather than the modified search priority.
 
@@ -32,7 +32,7 @@ The return value always begins with the supplied baseline. With no preference an
 
 ```mermaid
 flowchart LR
-    request["RankingRequest<br/>preference / weather / fewer floors"] --> gate["RANK-2 trigger gate"]
+    request["Preference + WeatherContext<br/>preference / weather / fewer floors"] --> gate["RANK-2 trigger gate"]
     baseline["Baseline RoutePath"] --> gate
     constraints["Trip Constraints"] --> finder["RouteSearch<br/>AlternativeRequest"]
     gate -->|triggered| finder
@@ -45,11 +45,11 @@ flowchart LR
     filters --> result["Baseline + accepted alternatives"]
 ```
 
-`Ranking.swift` owns trigger selection and candidate filters. `RouteFinder.swift` owns the symbolic request, route-path representation, alternative search loop, duplicate path folding, and standard-cost metric computation. `Cost.swift` defines the targeted profiles and penalty factors. `Search.swift` applies profile restrictions and the trip's hard constraints while expanding edges. `Index.swift` retains edge coverage facts needed for outdoor-time metrics.
+`RouteRankingEngine.swift` owns trigger selection and the request. `Ranking.swift` owns the candidate filter. `RouteFinder.swift` owns the symbolic request, route-path representation, alternative search loop, duplicate path folding, and standard-cost metric computation. `Cost.swift` defines the targeted profiles and penalty factors. `Search.swift` applies profile restrictions and the trip's hard constraints while expanding edges. `Index.swift` retains edge coverage facts needed for outdoor-time metrics.
 
 ## Trigger and request selection
 
-RANK-2 calls the Route Finder whenever weather is triggered or a non-Fastest preference exists. Weather still triggers alternatives when `.fastest` is selected. Step-free and width constraints do not trigger alternatives; they are passed unchanged to RouteFinder when a trigger exists.
+RANK-2 calls the Route Finder whenever weather is triggered or a non-Fastest preference exists. An explicit `.fastest` blocks the weather trigger (4.8.11). Step-free and width constraints do not trigger alternatives; they are passed unchanged to RouteFinder when a trigger exists.
 
 For a triggered request, RANK-2 constructs:
 
