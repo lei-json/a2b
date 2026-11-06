@@ -1,0 +1,140 @@
+import MapStore
+import RouteFinder
+import SwiftUI
+
+struct HomeScreen: View {
+    let model: TripModel
+    @Binding var panelHeight: CGFloat
+    @Binding var search: SearchMode?
+
+    var body: some View {
+        BottomPanel(height: $panelHeight) {
+            Button { search = .destination } label: {
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                    Text("Where to?").font(.system(size: 17, weight: .semibold))
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .frame(height: Layout.routeButtonHeight)
+                .background(.controlSurface, in: .rect(cornerRadius: Layout.buttonRadius))
+            }
+            .buttonStyle(.plain)
+            startRow
+        }
+    }
+
+    @ViewBuilder private var startRow: some View {
+        switch model.startStatus {
+        case .finding:
+            Text("Finding your location").font(.footnote).foregroundStyle(.muted)
+        case .chosen:
+            Button { search = .start } label: {
+                HStack(spacing: 4) {
+                    Text("From").foregroundStyle(.muted)
+                    Text(model.inputs.start?.name ?? "Current location").foregroundStyle(.brand)
+                }
+                .font(.footnote.weight(.medium))
+            }
+            .buttonStyle(.plain)
+        case .chooseRoom(let reason):
+            if let reason { Text(reason).font(.footnote).foregroundStyle(.warning) }
+            Button("Choose a room") { search = .start }
+                .font(.footnote.weight(.semibold))
+        }
+    }
+}
+
+/// Search for a destination, and with "Current location" as the first row, the start picker. Both share one filter.
+struct SearchSheet: View {
+    let model: TripModel
+    let mode: SearchMode
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @FocusState private var isFocused: Bool
+
+    private var results: [SearchSuggestion] { model.searchResults(for: query, mode: mode) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if mode == .start {
+                    Button("Current location") {
+                        model.useCurrentLocation()
+                        dismiss()
+                    }
+                }
+                ForEach(results, id: \.self) { suggestion in
+                    Button { pick(suggestion) } label: { row(suggestion) }
+                }
+            }
+            .listStyle(.plain)
+            .overlay {
+                if results.isEmpty, !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Text("No matching rooms").foregroundStyle(.muted)
+                }
+            }
+            .safeAreaInset(edge: .top) {
+                TextField(mode == .start ? "Choose a room" : "Search rooms or buildings", text: $query)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    .focused($isFocused)
+                    // Picks only when there's one answer. `resolve(text:)` would bypass the filter: "1156" would route to a private room.
+                    .onSubmit { if results.count == 1 { pick(results[0]) } }
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    .background(.controlSurface, in: .rect(cornerRadius: Layout.buttonRadius))
+                    .padding(.horizontal, Layout.screenMargin)
+                    .padding(.bottom, 8)
+            }
+            .navigationTitle(mode == .start ? "Starting point" : "Where to?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+        .onAppear { isFocused = mode == .destination }
+    }
+
+    private func pick(_ suggestion: SearchSuggestion) {
+        switch mode {
+        case .destination: model.pickDestination(suggestion)
+        case .start: if case .room(let room) = suggestion { model.pickStart(room) }
+        }
+        dismiss()
+    }
+
+    @ViewBuilder private func row(_ suggestion: SearchSuggestion) -> some View {
+        switch suggestion {
+        case .room(let room):
+            VStack(alignment: .leading) {
+                Text("Room \(room.number)").foregroundStyle(.ink)
+                Text(model.buildingName(room.buildingID)).font(.caption).foregroundStyle(.muted)
+            }
+        case .building(let building):
+            VStack(alignment: .leading) {
+                Text(building.name).foregroundStyle(.ink)
+                Text("Building").font(.caption).foregroundStyle(.muted)
+            }
+        case .entrance(let label, _):
+            Text(label)
+        }
+    }
+}
+
+struct ArrivalScreen: View {
+    let model: TripModel
+    @Binding var panelHeight: CGFloat
+
+    var body: some View {
+        BottomPanel(height: $panelHeight) {
+            Text("You've arrived").font(.system(size: 30, weight: .bold)).foregroundStyle(.success)
+            Text(model.inputs.destination?.name ?? "").font(.system(size: 17, weight: .semibold))
+            Button("Finish trip") { model.finishTrip() }
+                .buttonStyle(PanelButtonStyle(height: Layout.routeButtonHeight))
+            Button("Not here? Continue directions") { model.undoArrival() }
+                .buttonStyle(PanelButtonStyle(isPrimary: false))
+        }
+    }
+}

@@ -12,3 +12,7 @@ app/RouteFinder/.build/
 app/RouteFinder/.swiftpm/
 app/RouteFinder/DerivedData/
 .DS_Store
+
+xcuserdata/
+app/A2B/DerivedData/
+app/A2B/Signing.xcconfig
