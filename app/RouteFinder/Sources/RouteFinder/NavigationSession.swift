@@ -490,6 +490,34 @@ public struct NavigationSession: Sendable {
         try acceptArrival(trigger: trigger)
     }
 
+    /// NAV-3's single entry for live positions: starts tracking on a good enough fix, moves outdoor steps along, and feeds
+    /// NAV-6. Bad fixes change nothing, because noise is expected here rather than a caller's mistake. Door switching and
+    /// off-route detection stay manual in the demo, so a position never ends a leg.
+    public mutating func receive(_ fix: LocationFix, receivedAt: Date) throws {
+        guard isGuiding, case .outdoor(positioningEnabled: true) = leg else { return }
+        let current = currentRouteLeg
+        let nearest = current.mode == .outdoor ? activeRoute.nearestEdge(to: fix.point, in: current.edgeOccurrences) : nil
+        if state == .started, fix.isAccurate, let nearest, nearest.distanceM <= 30 { try move(to: .tracking, trigger: .gpsAccurate) }
+        if state == .tracking, fix.isAccurate, let nearest, nearest.distanceM <= 30 { advanceOutdoorStep(to: fix.point) }
+        try arrivalGPS(point: fix.point, accuracyM: fix.accuracyM, sampledAt: fix.sampledAt.timeIntervalSinceReferenceDate,
+                       receivedAt: receivedAt.timeIntervalSinceReferenceDate)
+    }
+
+    /// Takes the earliest step close to as near as any: a route can double back alongside itself, and a jump ahead onto a
+    /// parallel path couldn't be undone, since steps only move forward. Stops at the leg's last step for "I'm inside".
+    private mutating func advanceOutdoorStep(to point: MapPoint) {
+        let current = currentRouteLeg
+        let steps = activeRoute.instructions.indices.filter { current.instructions.contains($0) && $0 > stepIndex }
+        let span = max(current.edgeOccurrences.lowerBound, currentInstruction.edgeOccurrences.first ?? 0)..<current.edgeOccurrences.upperBound
+        guard !span.isEmpty, let nearest = activeRoute.nearestEdge(to: point, in: span) else { return }
+        let earliest = span.first { occurrence in
+            activeRoute.nearestEdge(to: point, in: occurrence..<(occurrence + 1)).map { $0.distanceM <= nearest.distanceM + 10 } ?? false
+        } ?? nearest.occurrence
+        guard let reached = steps.last(where: { activeRoute.instructions[$0].edgeOccurrences.first.map { $0 <= earliest } ?? false }) else { return }
+        stepIndex = reached
+        events.append(Event(from: state, to: state, trigger: .stepAdvanced))
+    }
+
     /// LOC-A2 owns the indoor evidence; suggest mode must never end a trip automatically.
     public mutating func indoorArrivalSignal() throws {
         guard destination.type == .indoorRoom, indoorPositioningMode == .automatic,

@@ -25,6 +25,7 @@ public enum UnresolvedReason: String, Sendable, Hashable {
     case outlinesUnavailable = "building_outlines_unavailable"
     case noOutdoorPathNearby = "no_mapped_outdoor_path_within_20_metres"
     case invalidCoordinates = "invalid_coordinates"
+    case inaccurateFix = "inaccurate_fix"
     case unsupportedCRS = "unsupported_coordinate_system"
     case noSelectableRooms = "no_selectable_rooms"
     case roomLocationUnavailable = "room_location_unavailable"
@@ -35,6 +36,7 @@ public enum UnresolvedReason: String, Sendable, Hashable {
         case .noReachableEntrance: "No usable marked entrance is reachable under the current route restrictions."
         case .outlinesUnavailable: "Building outlines are missing or invalid. Choose a room instead."
         case .noOutdoorPathNearby: "No mapped outdoor path within 20 metres."
+        case .inaccurateFix: "Your location isn't accurate enough yet. Wait a moment or choose a room."
         case .invalidCoordinates: "Provide valid latitude and longitude in map zone 17N."
         case .unsupportedCRS: "This map's coordinate system is not supported."
         case .noSelectableRooms: "No rooms are available to select in the nearby buildings. Indoor directions are unavailable."
@@ -179,6 +181,11 @@ public struct EndpointResolver: Sendable {
             return .unresolved(.invalidCoordinates)
         }
         return resolve(point: point, constraints: constraints)
+    }
+
+    /// NAV-3: only a fix of 20 m or better can start a trip.
+    public func resolve(fix: LocationFix, constraints: Constraints = Constraints()) -> EndpointResolution {
+        fix.isAccurate ? resolve(point: fix.point, constraints: constraints) : .unresolved(.inaccurateFix)
     }
 
     public func resolve(point: MapPoint, constraints: Constraints = Constraints()) -> EndpointResolution {

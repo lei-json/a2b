@@ -68,6 +68,13 @@ public struct Route: Sendable, Hashable {
         instruction.edgeOccurrences.map { path.halfEdges[$0].edgeID }
     }
 
+    /// Metres from a point to the nearest of these half-edges, and which one.
+    func nearestEdge(to point: MapPoint, in occurrences: Range<Int>) -> (distanceM: Double, occurrence: Int)? {
+        geometry[occurrences].compactMap { segment -> (distanceM: Double, occurrence: Int)? in
+            zip(segment.points, segment.points.dropFirst()).map { distance(point, $0) }.min().map { ($0, segment.edgeOccurrence) }
+        }.min { $0.distanceM < $1.distanceM }
+    }
+
     func leg(atStep step: Int) -> RouteLeg {
         legs.first { $0.instructions.contains(step) } ?? legs[legs.count - 1]
     }
