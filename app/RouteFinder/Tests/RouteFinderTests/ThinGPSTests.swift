@@ -79,7 +79,7 @@ private func trip(to roomID: String = "DOW-2114") throws -> (NavigationSession, 
     try session.receive(fix, receivedAt: fix.sampledAt)
     guard case .resolved(let origin) = resolver.resolve(fix: fix) else { Issue.record("expected an outdoor point"); return }
     guard case .switched = try session.rerouteFromHere(origin: origin, now: start, search: search) else { Issue.record("expected a switch"); return }
-    #expect(session.stepIndex == 0)
+    #expect(session.stepIndex == 1)
     #expect(session.state == .tracking)
 }
 

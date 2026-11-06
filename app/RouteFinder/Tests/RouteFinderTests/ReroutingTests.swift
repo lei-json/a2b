@@ -532,7 +532,7 @@ private func sessionWithOptions(_ search: RouteSearch) throws -> (session: Sessi
     _ = try manual.rerouteFromHere(origin: nowhere, now: at(1), search: search)
     #expect(manual.stepIndex == 1)
     _ = try manual.rerouteFromHere(origin: room(11), now: at(2), search: search)
-    #expect(manual.stepIndex == 0)
+    #expect(manual.stepIndex == 1 && manual.currentInstruction.kind != .start)
 }
 
 @Test func reroutingIsNeverObservableAndLoggedOnEveryPath() throws {

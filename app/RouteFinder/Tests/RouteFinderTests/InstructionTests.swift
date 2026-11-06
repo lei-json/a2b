@@ -44,7 +44,7 @@ private func trips(_ graph: MapGraph, _ finder: RouteSearch) throws -> [RoutePat
         #expect(steps.filter { $0.kind == .proceed && $0.distanceM < 5 }.isEmpty)
         #expect(!steps.contains { $0.text.contains("GGBL-") || $0.text.contains("DOW-") || $0.text.contains("-E-") })
         #expect(!steps.contains { $0.text.hasSuffix(".") || $0.text.contains("floor 1 ") })
-        for step in steps where step.floorID != nil && step.kind != .start && step.kind != .arrive {
+        for step in steps where step.floorID != nil && step.kind != .arrive {
             let landmark = try #require(step.landmark)
             #expect(!landmark.isPrivate && landmark.suiteParent == nil && landmark.floorID == step.floorID)
         }

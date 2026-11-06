@@ -152,7 +152,7 @@ These features build on route search while keeping their responsibilities explic
 
 `stepIndex` indexes `activeRoute.instructions` across the whole route. `currentInstruction`, `remainingInstructions`, `remainingTimeMS`, `currentRouteLeg`, `isOnFinalStep`, `isOnFinalIndoorLeg` and `offersManualArrival` read from it. `advanceStep` stops at the last step and refuses on a positioned leg; a tap past a leg's last step ends that leg. `advanceLeg` jumps to the first step of the next leg of that kind, and stays put when none is ahead.
 
-`lastConfirmedLandmark`, `routeLandmarks` and `currentStepOrigin` serve "last confirmed", "Fix my location" and the default reroute start. After a reroute, `lastRerouteChangeMS` holds the time change for the "+N min" notice, and `RerouteResult.message` has text for every result.
+`lastConfirmedLandmark`, `routeLandmarks` and `currentStepOrigin` serve "last confirmed", "Fix my location" and the default reroute start. After a reroute, guidance starts at the new route's first walking step, with the reroute's origin as the last confirmed place. `lastRerouteChangeMS` holds the time change for the "+N min" notice, and `RerouteResult.message` has text for every result.
 
 `undoArrival` returns from `arrived` to `started` on the final step, clears `arrivalResult` and records nothing. An outdoor destination re-arms only after GPS leaves the 15 m radius.
 

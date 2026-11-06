@@ -1,8 +1,8 @@
 # UI/UX Prerequisites: Things to Fix
 
-Nov 5, 2026 · Checked against `master` at `84b9c4a` · Fixes on `fix/ui-search`, one commit per area
+Nov 5, 2026 · Checked against `master` at `84b9c4a` · Fixes merged in PR #17 (`6d15aad`)
 
-Everything in the Status table is done except entrance and connector names, with 262 tests passing on the CI recipe. The sections below keep each item's original problem statement. See "Found while fixing" for what the UI still has to plan around.
+Everything in the Status table is done except entrance and connector names, with 263 tests passing on the CI recipe. The sections below keep each item's original problem statement. See "Found while fixing" for what the UI still has to plan around.
 
 The team fixes these backend gaps before UI work starts. The app is a recorded, controlled demo for a course grader: a real native UI for skeletal features, IOPE-A2 and tap-to-advance. MVP and stretch features go in the Figma mockup, not the app.
 
@@ -37,7 +37,7 @@ Nothing here is stretch-goal work. Each item carries one of these tags:
 
 ## Found while fixing
 
-- **Wheelchair accessible can't route the demo trip.** From the start east of GGBL it returns `noRouteUnderConstraints([.stepFree])`, for every room tested. Only 83 of the 261 outdoor junctions have a step-free route to DOW-2114; the 23 stepped outdoor edges cut off the rest. To show the toggle changing a route, use a start west of GGBL such as (276183, 4685858), which goes from 1:27 to 1:56 with two Balanced options. When it fails, `PlanFailure.message` has the text. Check on site that the stepped edges are right.
+- **Wheelchair accessible can't route the demo trip.** From the start east of GGBL it returns `noRouteUnderConstraints([.stepFree])`, for every room tested. Only 83 of the 261 outdoor junctions have a step-free route to DOW-2114; the 23 stepped outdoor edges cut off the rest. To show the toggle changing a route, use a start west of GGBL such as (276183, 4685858), which goes from 1:27 to 1:56. On Balanced, turning it on also goes from two options to one. When it fails, `PlanFailure.message` has the text. Check on site that the stepped edges are right.
 - **Hallways to block in the video**, tapping to the step and rerouting from its start on the trip to DOW-2114. These reroute: "Turn left toward room 1370" (+30 s), "Turn right toward room 1540" (+55 s), "Turn left toward room 1571" (+65 s) and, in Dow, "Turn left toward room 2114" (+58 s). These keep the route with `blockedByExclusions`: the last GGBL step, the connector, and the first Dow hallway.
 - **Reroute time can drop.** Blocking the first outdoor step moved the origin's snap and gave -15 s, so the notice needs a "-N min" form as well as "+N min".
 - **A short outdoor turn can join the door step**, as in "Turn right, then enter GG Brown Laboratory, floor 1". That step belongs to the indoor leg, so outdoor progress stops one step before it and "I'm inside" jumps to it.
