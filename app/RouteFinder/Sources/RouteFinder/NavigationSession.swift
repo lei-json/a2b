@@ -686,7 +686,8 @@ public struct NavigationSession: Sendable {
             activeRoute = route
             routeHistory.append(route)
             leg = next
-            stepIndex = 0
+            // Past the 0 m start step: the user is already walking, and it keeps the origin as the last confirmed place.
+            stepIndex = 1
             clearHold()
             activeRouteBlocked = false
             try move(to: stayTracking ? .tracking : .started, trigger: .rerouteSucceeded)

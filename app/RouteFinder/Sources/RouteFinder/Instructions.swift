@@ -166,7 +166,7 @@ public enum InstructionSynthesizer {
             "Arrive at room \(room.number)\(room.suiteParent.flatMap { rooms[$0] }.map { ", inside \($0.number)" } ?? "")"
         } ?? "Arrive at your destination"
         return [RouteInstruction(kind: .start, text: "Start along the route", edgeOccurrences: [], distanceM: 0, timeMS: 0,
-                                 floorLabel: floor(firstNode)?.label, floorID: floor(firstNode)?.floorID, landmark: nil)]
+                                 floorLabel: floor(firstNode)?.label, floorID: floor(firstNode)?.floorID, landmark: landmark(endingAt: firstNode))]
             + steps
             + [RouteInstruction(kind: .arrive, text: arrival, edgeOccurrences: [], distanceM: 0, timeMS: 0,
                                 floorLabel: floor(lastNode)?.label, floorID: floor(lastNode)?.floorID,

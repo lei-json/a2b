@@ -147,8 +147,27 @@ private func session(to room: String, positioning: NavigationSession.Positioning
     let result = try trip.rerouteFromHere(origin: origin, now: now, search: search)
     guard case .switched(let route) = result else { Issue.record("expected a switch, got \(result)"); return }
     #expect(trip.lastRerouteChangeMS == route.path.metrics.timeMS - left)
-    #expect(trip.stepIndex == 0 && trip.activeRoute == route)
+    #expect(trip.stepIndex == 1 && trip.activeRoute == route)
     #expect(result.message == "Route updated.")
+}
+
+@Test func aRerouteKeepsTheLastConfirmedPlaceAndAddsNoTap() throws {
+    var (trip, _, search) = try session(to: "DOW-2114")
+    try trip.start()
+    while trip.currentInstruction.text != "Turn left toward room 2114" { try trip.advanceStep() }
+    let confirmed = try #require(trip.lastConfirmedLandmark)
+    let blocked = trip.activeRoute.edgeIDs(of: trip.currentInstruction)
+    guard case .switched = try trip.reportUnavailable(.edges(blocked), origin: trip.currentStepOrigin, now: now, search: search) else {
+        Issue.record("expected a switch"); return
+    }
+    #expect(trip.lastConfirmedLandmark == confirmed)
+    #expect(trip.currentInstruction.kind != .start)
+    #expect(trip.remainingTimeMS == trip.activeRoute.path.metrics.timeMS)
+    // A second reroute before any tap starts from the same place.
+    guard case .switched = try trip.rerouteFromHere(origin: trip.currentStepOrigin, now: now.addingTimeInterval(20), search: search) else {
+        Issue.record("expected a switch"); return
+    }
+    #expect(trip.lastConfirmedLandmark == confirmed)
 }
 
 @Test func theOriginOfTheFirstStepIsTheRoutesOwn() throws {
