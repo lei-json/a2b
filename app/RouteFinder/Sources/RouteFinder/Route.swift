@@ -18,6 +18,15 @@ public struct RouteLeg: Sendable, Hashable {
     public let distanceMM: Int
 }
 
+/// One half-edge as a line to draw, in map metres. Clipped where GPS snapping split the edge, so a route drawn from an
+/// outdoor start begins at the start rather than at the far end of the path it landed on.
+public struct RouteSegment: Sendable, Hashable {
+    public let edgeOccurrence: Int
+    /// Nil outdoors.
+    public let floorID: String?
+    public let points: [MapPoint]
+}
+
 /// Why a route exists and what it replaced, which `RoutePath` can't say. Immutable, so a `routeID` always means one
 /// fixed record.
 public struct Route: Sendable, Hashable {
@@ -46,6 +55,7 @@ public struct Route: Sendable, Hashable {
     public let firstLegIsOutdoor: Bool
     public let legs: [RouteLeg]
     public let instructions: [RouteInstruction]
+    public let geometry: [RouteSegment]
     /// True on a walk out of a blocked span, so a caller can say "head back the way you came" rather than present it as
     /// an ordinary route. `RouteMetrics` and the labels look the same either way.
     public let usesExcludedEdges: Bool
@@ -74,19 +84,45 @@ extension RouteSearch {
         return Route(routeID: UUID(), tripID: tripID, path: path, role: role, origin: origin, supersedes: supersedes,
                      rerouteReason: reason, costProfile: path.labels.first ?? .standard,
                      firstLegIsOutdoor: firstKind == .outdoor || firstKind == .entranceLink,
-                     legs: legs(of: path, instructions), instructions: instructions,
+                     legs: legs(of: path, instructions), instructions: instructions, geometry: geometry(of: path),
                      usesExcludedEdges: usesExcludedEdges,
                      packageChecksum: index.checksum, createdAt: now)
     }
 
     /// Spurs, transitions and stairs count on the floor they lead to, so a crossing starts the new floor's leg.
-    private func legs(of path: RoutePath, _ instructions: [RouteInstruction]) -> [RouteLeg] {
-        func key(_ occurrence: Int) -> (RouteLeg.Mode, String?) {
-            let kind = index.edgeOf[path.halfEdges[occurrence].edgeID].map { index.edges[$0].kind }
-            if kind == .outdoor || kind == .entranceLink { return (.outdoor, nil) }
-            let to = index.slotOf[path.nodeIDs[occurrence + 1]]
-            return (.indoor, to.flatMap { index.floorID[$0] })
+    private func key(_ path: RoutePath, _ occurrence: Int) -> (RouteLeg.Mode, String?) {
+        let kind = index.edgeOf[path.halfEdges[occurrence].edgeID].map { index.edges[$0].kind }
+        if kind == .outdoor || kind == .entranceLink { return (.outdoor, nil) }
+        let to = index.slotOf[path.nodeIDs[occurrence + 1]]
+        return (.indoor, to.flatMap { index.floorID[$0] })
+    }
+
+    /// Temporary nodes exist only at a route's ends, so the two stored end points are all the clipping needs.
+    private func geometry(of path: RoutePath) -> [RouteSegment] {
+        let edges = Dictionary(uniqueKeysWithValues: graph.edges.map { ($0.edgeID, $0) })
+        return path.halfEdges.indices.map { occurrence in
+            let half = path.halfEdges[occurrence]
+            let shape = edges[half.edgeID].map { edge in
+                edge.shape.split(separator: ";").compactMap { pair -> MapPoint? in
+                    let fields = pair.split(separator: " ").compactMap { Double($0) }
+                    return fields.count == 2 ? MapPoint(x: fields[0], y: fields[1]) : nil
+                }
+            } ?? []
+            var points = half.forward ? shape : shape.reversed()
+            if path.nodeIDs[occurrence] < 0 {
+                let cut = nearestSegment(on: points, to: path.originPoint)
+                points = [path.originPoint] + points[(cut + 1)...]
+            }
+            if path.nodeIDs[occurrence + 1] < 0 {
+                let cut = nearestSegment(on: points, to: path.destinationPoint)
+                points = points[...cut] + [path.destinationPoint]
+            }
+            return RouteSegment(edgeOccurrence: occurrence, floorID: key(path, occurrence).1, points: points)
         }
+    }
+
+    private func legs(of path: RoutePath, _ instructions: [RouteInstruction]) -> [RouteLeg] {
+        func key(_ occurrence: Int) -> (RouteLeg.Mode, String?) { self.key(path, occurrence) }
         var spans: [(mode: RouteLeg.Mode, floorID: String?, occurrences: Range<Int>)] = []
         for occurrence in path.halfEdges.indices {
             let (mode, floorID) = key(occurrence)
@@ -107,4 +143,18 @@ extension RouteSearch {
                             distanceMM: span.occurrences.reduce(0) { $0 + path.segmentLengthsMM[$1] })
         }
     }
+}
+
+/// The index of the line piece nearest a point; `points[index]` starts it.
+func nearestSegment(on points: [MapPoint], to point: MapPoint) -> Int {
+    zip(points, points.dropFirst()).enumerated().min { distance(point, $0.element) < distance(point, $1.element) }?.offset ?? 0
+}
+
+/// Point-to-piece distance, the same projection GPS snapping uses.
+func distance(_ point: MapPoint, _ piece: (MapPoint, MapPoint)) -> Double {
+    let (a, b) = piece
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let squared = dx * dx + dy * dy
+    let t = squared == 0 ? 0 : min(max(((point.x - a.x) * dx + (point.y - a.y) * dy) / squared, 0), 1)
+    return hypot(point.x - a.x - t * dx, point.y - a.y - t * dy)
 }

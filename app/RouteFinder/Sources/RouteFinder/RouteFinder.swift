@@ -91,6 +91,8 @@ public struct RoutePath: Sendable, Hashable {
         public let forward: Bool
     }
 
+    /// Where the walk starts, including any outdoor snap, for drawing it.
+    public let originPoint: MapPoint
     /// The actual route endpoint, including any outdoor snap, retained for NAV-6 planning.
     public let destinationPoint: MapPoint
     public let halfEdges: [HalfEdge]
@@ -595,7 +597,8 @@ public struct RouteSearch: Sendable {
             buildings: buildings)
         let goal = halves[halves.count - 1].to
         let destinationPoint = MapPoint(x: Double(trip.xMM(goal)) / 1000, y: Double(trip.yMM(goal)) / 1000)
-        return RoutePath(destinationPoint: destinationPoint, halfEdges: steps, nodeIDs: slots.map(trip.nodeID), costMS: metrics.timeMS,
+        let originPoint = MapPoint(x: Double(trip.xMM(slots[0])) / 1000, y: Double(trip.yMM(slots[0])) / 1000)
+        return RoutePath(originPoint: originPoint, destinationPoint: destinationPoint, halfEdges: steps, nodeIDs: slots.map(trip.nodeID), costMS: metrics.timeMS,
                          metrics: metrics, segmentLengthsMM: halves.map(\.lengthMM), segmentTimesMS: halves.map(\.cost), labels: [label],
                          pathID: hexDigits(digest))
     }
