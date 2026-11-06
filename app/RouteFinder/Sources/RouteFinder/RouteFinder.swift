@@ -259,7 +259,8 @@ public struct RouteSearch: Sendable {
         }
 
         let requested = [request.allIndoor, request.excludeStairs, request.mostlyOutdoor]
-        for (label, wanted) in zip(SearchLabel.targeted, requested) where wanted {
+        // Between searches is the only place ranking's budget can stop this: one search isn't interruptible, and is short.
+        for (label, wanted) in zip(SearchLabel.targeted, requested) where wanted && !Task.isCancelled {
             let profile = CostProfile(label, originBuilding: context.originBuilding,
                                       destinationBuilding: context.destinationBuilding)
             if let halves = search(trip, trip.filter, profile) { _ = keep(makePath(trip, halves, label: label)) }
@@ -272,7 +273,7 @@ public struct RouteSearch: Sendable {
             let profile = CostProfile(label: .penalty(round),
                                       penalty: uses.map { CostProfile.penaltyThousandths[min($0, 3)] })
             // Penalties never remove an edge, so a round finds a path whenever the baseline exists.
-            guard let halves = search(trip, trip.filter, profile),
+            guard !Task.isCancelled, let halves = search(trip, trip.filter, profile),
                   // A repeat adds no penalty, so the next round would only find the same path again.
                   keep(makePath(trip, halves, label: profile.label)) else { break }
             count(halves.map(\.edge))

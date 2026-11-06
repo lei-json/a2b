@@ -1,37 +1,10 @@
-/// Whether the trip has an alternatives-triggering preference.
-public enum RoutePreference: Sendable, Hashable {
-    case fastest, balanced, stayIndoors
-}
-
-/// The RANK-2 inputs that affect whether and which alternative searches run.
-public struct RankingRequest: Sendable, Hashable {
-    public let preference: RoutePreference?
-    public let weatherTriggered: Bool
-    public let fewerFloorChanges: Bool
-
-    public init(preference: RoutePreference?, weatherTriggered: Bool = false, fewerFloorChanges: Bool = false) {
-        self.preference = preference
-        self.weatherTriggered = weatherTriggered
-        self.fewerFloorChanges = fewerFloorChanges
-    }
-}
-
 extension RouteSearch {
-    /// Returns the baseline plus distinct, sufficiently fast alternatives found by RouteSearch.
-    public func rankedRoutes(from origin: Endpoint, to destination: Endpoint, constraints: Constraints,
-                             baseline: RoutePath, request: RankingRequest) -> [RoutePath] {
-        guard request.weatherTriggered || (request.preference != nil && request.preference != .fastest),
-              let alternativeRequest = AlternativeRequest(allIndoor: true, mostlyOutdoor: true,
-                                                          excludeStairs: request.fewerFloorChanges,
-                                                          penaltyRounds: 3) else { return [baseline] }
-
-        let generated = alternativeRoutes(from: origin, to: destination, constraints: constraints,
-                                          baseline: baseline, request: alternativeRequest)
+    /// RANK-2's filter: drops alternatives too slow to offer or that mostly repeat a route already kept. A targeted
+    /// alternative that differs by 30 s outside or a floor change stays, because that difference is why it was asked for.
+    static func distinctAlternatives(_ generated: [RoutePath], baseline: RoutePath) -> [RoutePath] {
         var kept = [baseline]
-        var seen = Set([baseline.pathID])
         let targeted: Set<SearchLabel> = [.allIndoor, .mostlyOutdoor, .excludeStairs]
-
-        for candidate in generated.paths where seen.insert(candidate.pathID).inserted {
+        for candidate in generated {
             guard Int64(candidate.costMS) * 2 <= Int64(baseline.costMS) * 3 + 600_000 else { continue }
             let novelTarget = !targeted.isDisjoint(with: candidate.labels)
                 && kept.allSatisfy { prior in
@@ -41,7 +14,7 @@ extension RouteSearch {
             if !novelTarget && kept.contains(where: { overlapsMoreThan80Percent(candidate, $0) }) { continue }
             kept.append(candidate)
         }
-        return kept
+        return Array(kept.dropFirst())
     }
 }
 

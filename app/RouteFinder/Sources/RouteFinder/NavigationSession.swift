@@ -68,6 +68,19 @@ public struct NavigationSession: Sendable {
         case notAnOutdoorOrigin
     }
 
+    /// An option as the options screen shows it. `RankedResult` names routes by ID only.
+    public struct RankedRoute: Sendable, Equatable {
+        public let route: Route
+        public let explanation: String?
+    }
+
+    /// Everything the options screen needs. `options` is in ranked order and the first is already selected.
+    public struct PlannedTrip: Sendable {
+        public var session: NavigationSession
+        public let options: [RankedRoute]
+        public let ranking: RankedResult
+    }
+
     /// `Outcome` isn't an `Error`, so `plan` wraps whatever `baselineRoute` answered.
     public struct PlanFailure: Error, Equatable {
         public let outcome: Outcome
@@ -174,6 +187,37 @@ public struct NavigationSession: Sendable {
                                           indoorPositioningMode: indoorPositioningMode))
     }
 
+    /// From a request to a session with ranked options, searching once. A baseline drops the all-indoor label unless the
+    /// user asked for Stay Indoors: ranking searches all-indoor on every run, and a label from that would make later
+    /// reroutes keep indoors for someone who never asked.
+    public static func planTrip(origin: ResolvedEndpoint, destination: ResolvedEndpoint, constraints: Constraints,
+                                preference: Preference?, weather: WeatherContext? = nil, positioning: Positioning,
+                                search: RouteSearch, now: Date,
+                                indoorPositioningMode: IndoorPositioningMode = .manual) async -> Result<PlannedTrip, PlanFailure> {
+        switch plan(origin: origin, destination: destination, constraints: constraints, positioning: positioning,
+                    search: search, now: now, indoorPositioningMode: indoorPositioningMode) {
+        case .failure(let failure): return .failure(failure)
+        case .success(var session):
+            let baseline = session.activeRoute.path
+            let (ranking, found) = await RouteRankingEngine.rankedAlternatives(
+                tripId: session.id.uuidString, search: search, origin: origin.endpoint, destination: destination.endpoint,
+                constraints: session.constraints, baseline: baseline, preference: preference, weather: weather)
+            let offered = ranking.options.compactMap { option in found.paths.first { $0.pathID == option.routeId } }
+            let baselineLabels = preference?.preset == .stayIndoors ? found.baselineLabels
+                : found.baselineLabels.filter { $0 != .allIndoor }
+            session.attachOptions(offeredPaths: offered, baselineLabels: baselineLabels, now: now, search: search)
+            let options = ranking.options.compactMap { option in
+                session.options.first { $0.path.pathID == option.routeId }.map {
+                    RankedRoute(route: $0, explanation: option.explanation)
+                }
+            }
+            if let top = options.first, top.route.path.pathID != session.selectedPathID {
+                session.activate(top.route)
+            }
+            return .success(PlannedTrip(session: session, options: options, ranking: ranking))
+        }
+    }
+
     private init(id: UUID, destination: ResolvedEndpoint, constraints: Constraints, positioning: Positioning,
                  baseline: Route, indoorPositioningMode: IndoorPositioningMode) {
         destinationPoint = baseline.path.destinationPoint
@@ -240,8 +284,8 @@ public struct NavigationSession: Sendable {
 
     /// Ranking's result, in a second step because `alternativeRoutes` needs the baseline path first. `rankRoutes` is
     /// async, so a late result isn't a caller mistake: after Go only the baseline's labels apply, and in `arrived` or
-    /// `ended` it does nothing. A baseline keeps all-indoor and exclude-stairs but not mostly-outdoor, because ranking
-    /// requests those two only when the user asks, while it requests mostly-outdoor on every run.
+    /// `ended` it does nothing. A baseline keeps exclude-stairs but not mostly-outdoor, because ranking requests the
+    /// first only when the user asks and the second on every run; `planTrip` settles all-indoor, which depends on the preset.
     public mutating func attachOptions(offeredPaths: [RoutePath], baselineLabels: [SearchLabel], now: Date,
                                        search: RouteSearch) {
         precondition(offeredPaths.count <= 3, "ranking offers at most 3 options")
