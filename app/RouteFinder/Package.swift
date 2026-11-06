@@ -9,7 +9,7 @@ let package = Package(
         .library(name: "RouteFinder", targets: ["RouteFinder"]),
     ],
     targets: [
-        .target(name: "MapStore"),
+        .target(name: "MapStore", resources: [.copy("Resources/a2b_map.sqlite"), .copy("Resources/floorplans")]),
         .target(name: "RouteFinder", dependencies: ["MapStore"]),
         .testTarget(name: "RouteFinderTests", dependencies: ["MapStore", "RouteFinder"]),
     ]

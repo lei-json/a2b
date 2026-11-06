@@ -79,6 +79,13 @@ public enum TradeoffExplainer: Sendable {
         strongestDiscomfortTerm(weather: weather).prefix
     }
 
+    /// A baseline shown alone has nothing to be compared with, so a comparison would only read "about the same time".
+    public static func explainLoneBaseline(trigger: RankingTrigger = .none, weather: WeatherContext? = nil,
+                                           foundNoAlternatives: Bool = false) -> String {
+        let body = foundNoAlternatives ? "Fastest route, no alternatives found" : "Fastest route"
+        return trigger == .weather ? "\(weatherPrefix(for: weather))\(body)" : body
+    }
+
     /// Generates a tradeoff explanation matching exact metrics against the fastest route (§4.8.11, RANK-5).
     ///
     /// - Parameters:

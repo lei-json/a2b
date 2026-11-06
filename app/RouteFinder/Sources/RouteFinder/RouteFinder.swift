@@ -91,6 +91,8 @@ public struct RoutePath: Sendable, Hashable {
         public let forward: Bool
     }
 
+    /// Where the walk starts, including any outdoor snap, for drawing it.
+    public let originPoint: MapPoint
     /// The actual route endpoint, including any outdoor snap, retained for NAV-6 planning.
     public let destinationPoint: MapPoint
     public let halfEdges: [HalfEdge]
@@ -100,6 +102,7 @@ public struct RoutePath: Sendable, Hashable {
     public let costMS: Int
     public let metrics: RouteMetrics
     let segmentLengthsMM: [Int]
+    let segmentTimesMS: [Int]
     public internal(set) var labels: [SearchLabel]
     public let pathID: String
 }
@@ -110,6 +113,11 @@ public struct RouteMetrics: Sendable, Hashable {
     public let distanceMM: Int
     public let outdoorTimeMS: Int
     public let floorChanges: Int
+    /// Flights walked; `RouteCandidate` scores these, separately from floor changes.
+    public let stairs: Int
+    /// Rides: consecutive elevator edges are one, because the search may stop at floors where costs tie.
+    public let elevators: Int
+    public let connectors: Int
     public let buildings: [String]
 }
 
@@ -141,9 +149,11 @@ public enum Outcome: Sendable, Hashable {
 /// makes `RouteFinder.RoutePath` unreachable from files that also import SwiftUI.
 public struct RouteSearch: Sendable {
     let index: RouteIndex
+    /// Instructions and route records read what the index leaves out: names, bearings and the room directory.
+    let graph: MapGraph
 
     public static func build(_ graph: MapGraph) -> Result<RouteSearch, RouteIndexError> {
-        RouteIndex.build(graph).map(RouteSearch.init)
+        RouteIndex.build(graph).map { RouteSearch(index: $0, graph: graph) }
     }
 
     /// Every entrance and connector end on the building's side; exit-only entrances cannot be goals, because a user
@@ -251,7 +261,8 @@ public struct RouteSearch: Sendable {
         }
 
         let requested = [request.allIndoor, request.excludeStairs, request.mostlyOutdoor]
-        for (label, wanted) in zip(SearchLabel.targeted, requested) where wanted {
+        // Between searches is the only place ranking's budget can stop this: one search isn't interruptible, and is short.
+        for (label, wanted) in zip(SearchLabel.targeted, requested) where wanted && !Task.isCancelled {
             let profile = CostProfile(label, originBuilding: context.originBuilding,
                                       destinationBuilding: context.destinationBuilding)
             if let halves = search(trip, trip.filter, profile) { _ = keep(makePath(trip, halves, label: label)) }
@@ -264,7 +275,7 @@ public struct RouteSearch: Sendable {
             let profile = CostProfile(label: .penalty(round),
                                       penalty: uses.map { CostProfile.penaltyThousandths[min($0, 3)] })
             // Penalties never remove an edge, so a round finds a path whenever the baseline exists.
-            guard let halves = search(trip, trip.filter, profile),
+            guard !Task.isCancelled, let halves = search(trip, trip.filter, profile),
                   // A repeat adds no penalty, so the next round would only find the same path again.
                   keep(makePath(trip, halves, label: profile.label)) else { break }
             count(halves.map(\.edge))
@@ -568,6 +579,7 @@ public struct RouteSearch: Sendable {
         }
         visit(halves[0].from)
         for half in halves { visit(half.to) }
+        let kinds = halves.map { index.edges[$0.edge].kind }
         let metrics = RouteMetrics(
             timeMS: halves.reduce(0) { $0 + $1.cost },
             distanceMM: halves.reduce(0) { $0 + $1.lengthMM },
@@ -579,11 +591,15 @@ public struct RouteSearch: Sendable {
                 let kind = index.edges[half.edge].kind
                 return total + (kind == .stair || kind == .elevator ? 1 : 0)
             },
+            stairs: kinds.count { $0 == .stair },
+            elevators: kinds.indices.count { kinds[$0] == .elevator && ($0 == 0 || kinds[$0 - 1] != .elevator) },
+            connectors: kinds.count { $0 == .connector },
             buildings: buildings)
         let goal = halves[halves.count - 1].to
         let destinationPoint = MapPoint(x: Double(trip.xMM(goal)) / 1000, y: Double(trip.yMM(goal)) / 1000)
-        return RoutePath(destinationPoint: destinationPoint, halfEdges: steps, nodeIDs: slots.map(trip.nodeID), costMS: metrics.timeMS,
-                         metrics: metrics, segmentLengthsMM: halves.map(\.lengthMM), labels: [label],
+        let originPoint = MapPoint(x: Double(trip.xMM(slots[0])) / 1000, y: Double(trip.yMM(slots[0])) / 1000)
+        return RoutePath(originPoint: originPoint, destinationPoint: destinationPoint, halfEdges: steps, nodeIDs: slots.map(trip.nodeID), costMS: metrics.timeMS,
+                         metrics: metrics, segmentLengthsMM: halves.map(\.lengthMM), segmentTimesMS: halves.map(\.cost), labels: [label],
                          pathID: hexDigits(digest))
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct MapPoint: Sendable, Hashable {
+public struct MapPoint: Sendable, Hashable, Codable {
     public let x: Double
     public let y: Double
     public init(x: Double, y: Double) { self.x = x; self.y = y }

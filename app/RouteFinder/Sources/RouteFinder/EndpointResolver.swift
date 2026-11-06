@@ -25,6 +25,7 @@ public enum UnresolvedReason: String, Sendable, Hashable {
     case outlinesUnavailable = "building_outlines_unavailable"
     case noOutdoorPathNearby = "no_mapped_outdoor_path_within_20_metres"
     case invalidCoordinates = "invalid_coordinates"
+    case inaccurateFix = "inaccurate_fix"
     case unsupportedCRS = "unsupported_coordinate_system"
     case noSelectableRooms = "no_selectable_rooms"
     case roomLocationUnavailable = "room_location_unavailable"
@@ -32,13 +33,14 @@ public enum UnresolvedReason: String, Sendable, Hashable {
     public var message: String {
         switch self {
         case .startingPointRequired: "Choose a starting point to find a reachable entrance."
-        case .noReachableEntrance: "No usable marked entrance is reachable under the current route restrictions."
-        case .outlinesUnavailable: "Building outlines are missing or invalid. Choose a room instead."
-        case .noOutdoorPathNearby: "No mapped outdoor path within 20 metres."
-        case .invalidCoordinates: "Provide valid latitude and longitude in map zone 17N."
-        case .unsupportedCRS: "This map's coordinate system is not supported."
-        case .noSelectableRooms: "No rooms are available to select in the nearby buildings. Indoor directions are unavailable."
-        case .roomLocationUnavailable: "This room's routing location is missing."
+        case .noReachableEntrance: "No usable entrance is reachable with your current settings."
+        case .outlinesUnavailable: "We can't tell which building you're near. Choose a room instead."
+        case .noOutdoorPathNearby: "You're too far from a mapped path. Choose a room or a spot on the map."
+        case .inaccurateFix: "Your location isn't accurate enough yet. Wait a moment or choose a room."
+        case .invalidCoordinates: "We couldn't read that location. Choose a room or a spot on the map."
+        case .unsupportedCRS: "This map can't be used for that location. Choose a room instead."
+        case .noSelectableRooms: "No rooms are available nearby, so indoor directions aren't available here."
+        case .roomLocationUnavailable: "We don't have a location for this room."
         }
     }
 }
@@ -51,6 +53,13 @@ public enum EndpointResolution: Sendable, Hashable {
     case selectRoom(buildingIDs: [String])
     case notFound
     case unresolved(UnresolvedReason)
+}
+
+/// A result as someone types. Never carries an internal ID to show: a building has its name and a room its number.
+public enum SearchSuggestion: Sendable, Hashable {
+    case room(Room)
+    case building(Building)
+    case entrance(label: String, ResolvedEndpoint)
 }
 
 /// Consumes VCN-4's directory; routing and outdoor snapping remain in RouteSearch.
@@ -134,6 +143,43 @@ public struct EndpointResolver: Sendable {
         return resolve(buildingID: buildings[0].buildingID, from: origin, constraints: constraints)
     }
 
+    /// As-you-type results, leaving `resolve(text:)` to settle on one place once a choice is made. Entrances are only for
+    /// picking a start: a door can be where someone stands, while a building destination already picks its own door. They
+    /// are named after the nearest public room, because the package has no entrance names. Shorter keys rank first, since
+    /// a complete room number should beat every longer one it prefixes.
+    public func suggestions(for text: String, includingEntrances: Bool = false, limit: Int = 8) -> [SearchSuggestion] {
+        let key = Self.aliasKey(text)
+        guard !key.isEmpty else { return [] }
+        func nameKeys(_ building: Building) -> [String] {
+            names.filter { $0.value.contains(building.buildingID) }.map(\.key)
+                + [Self.aliasKey(building.buildingID), Self.aliasKey(building.name)]
+        }
+        let matched = graph.directory.buildings.filter { nameKeys($0).contains { $0.hasPrefix(key) } }
+            .sorted { $0.buildingID < $1.buildingID }
+        let buildingKeys = Dictionary(uniqueKeysWithValues: graph.directory.buildings.map { ($0.buildingID, nameKeys($0)) })
+        let aliasesByRoom = Dictionary(grouping: graph.directory.aliases, by: \.roomID)
+        let rooms = graph.directory.rooms.compactMap { room -> (length: Int, room: Room)? in
+            let number = Self.aliasKey(room.number)
+            let keys = [number] + (aliasesByRoom[room.roomID] ?? []).map(\.key)
+                + (buildingKeys[room.buildingID] ?? []).flatMap { [$0 + number, number + $0] }
+            return keys.filter { $0.hasPrefix(key) }.map(\.count).min().map { ($0, room) }
+        }.sorted { ($0.length, $0.room.roomID) < ($1.length, $1.room.roomID) }.map(\.room)
+        let displayNames = Dictionary(uniqueKeysWithValues: graph.directory.buildings.map { ($0.buildingID, $0.name) })
+        let floors = Dictionary(uniqueKeysWithValues: graph.floors.map { ($0.floorID, $0.buildingID) })
+        let publicRooms = graph.directory.rooms.filter { !$0.isPrivate && $0.suiteParent == nil }
+        let matchedIDs = Set(matched.map(\.buildingID))
+        let entrances = !includingEntrances ? [] : graph.nodes.filter { node in
+            guard node.kind == .entrance, let building = node.floorID.flatMap({ floors[$0] }) else { return false }
+            return matchedIDs.contains(building) || "entrance".hasPrefix(key)
+        }.compactMap { node -> SearchSuggestion? in
+            guard let building = node.floorID.flatMap({ floors[$0] }) else { return nil }
+            let near = nearestRoom(to: node, among: publicRooms.filter { $0.floorID == node.floorID }, nodes: nodes)
+            return .entrance(label: "\(displayNames[building] ?? building) entrance\(near.map { " near room \($0.number)" } ?? "")",
+                             ResolvedEndpoint(type: .outdoorPoint, endpoint: Endpoint(node: node.nodeID), room: nil))
+        }
+        return Array((matched.map(SearchSuggestion.building) + entrances + rooms.map(SearchSuggestion.room)).prefix(limit))
+    }
+
     public func resolve(roomID: String, from origin: Endpoint? = nil,
                         constraints: Constraints = Constraints()) -> EndpointResolution {
         guard let room = rooms[roomID] else { return .notFound }
@@ -179,6 +225,11 @@ public struct EndpointResolver: Sendable {
             return .unresolved(.invalidCoordinates)
         }
         return resolve(point: point, constraints: constraints)
+    }
+
+    /// NAV-3: only a fix of 20 m or better can start a trip.
+    public func resolve(fix: LocationFix, constraints: Constraints = Constraints()) -> EndpointResolution {
+        fix.isAccurate ? resolve(point: fix.point, constraints: constraints) : .unresolved(.inaccurateFix)
     }
 
     public func resolve(point: MapPoint, constraints: Constraints = Constraints()) -> EndpointResolution {

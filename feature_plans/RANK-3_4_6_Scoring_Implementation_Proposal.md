@@ -131,9 +131,13 @@ RouteRankingEngine.rankRoutes(
 ```
 - Evaluates triggers before touching alternatives.
 - Translates `Preference` into `AlternativeRequest(allIndoor:mostlyOutdoor:excludeStairs:penaltyRounds:)`.
-- Dispatches to `RouteSearch.alternativeRoutes(...)`.
-- Converts resulting `RoutePath` objects into `RouteCandidate` values.
-- Executes `rank(...)` with the 1.5-second budget.
+- Requests all-indoor and mostly-outdoor on every run, as RANK-2 requires.
+- Dispatches to `RouteSearch.alternativeRoutes(...)` and applies `RouteSearch.distinctAlternatives(...)`.
+- Converts resulting `RoutePath` objects into `RouteCandidate` values, whose stair counts come from the path's metrics.
+- Runs the search, the filter and `rankSync(...)` inside one 1.5-second budget. A task group waits for its children, so `alternativeRoutes` checks for cancellation between searches.
+- Uses separate text for a baseline shown alone, because a comparison with itself would read "about the same time".
+
+`NavigationSession.planTrip` calls the same pipeline and keeps the paths and baseline labels that `rankRoutes` drops.
 
 ---
 

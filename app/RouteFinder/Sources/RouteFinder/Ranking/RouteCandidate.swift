@@ -41,7 +41,7 @@ public struct RouteCandidate: Identifiable, Equatable, Sendable {
         isBaseline: Bool = false,
         outdoorTimeSeconds: Double? = nil,
         floorChanges: Int? = nil,
-        stairFloors: Int = 0,
+        stairFloors: Int? = nil,
         isBus: Bool = false
     ) {
         self.init(
@@ -49,7 +49,7 @@ public struct RouteCandidate: Identifiable, Equatable, Sendable {
             timeSeconds: max(0.0, Double(path.costMS) / 1000.0),
             outdoorTimeSeconds: max(0.0, outdoorTimeSeconds ?? (Double(path.metrics.outdoorTimeMS) / 1000.0)),
             floorChanges: max(0, floorChanges ?? path.metrics.floorChanges),
-            stairFloors: max(0, stairFloors),
+            stairFloors: max(0, stairFloors ?? path.metrics.stairs),
             isBus: isBus,
             isBaseline: isBaseline
         )

@@ -1,4 +1,5 @@
 import Foundation
+import MapStore
 
 /// The navigation lifecycle, isolated from UI and platform location APIs. The only module that can ask for a reroute.
 /// Each reroute runs request, search and install in one synchronous mutating call, so an immediate switch needs no
@@ -43,7 +44,7 @@ public struct NavigationSession: Sendable {
         case plan, selectOption, go, gpsAccurate, indoorPositionConfident
         case stepAdvanced, legEnded, offRouteConfirmed, backOnRoute, rerouteRequested
         case rerouteSucceeded, rerouteFailed, rerouteDestinationReached, unavailableReported, constraintRelaxed
-        case appSuspended, resumed, arrivalRule, userArrived, arrivalScreenDismissed, cancelled
+        case appSuspended, resumed, arrivalRule, userArrived, arrivalUndone, arrivalScreenDismissed, cancelled
     }
 
     public struct Event: Sendable, Equatable {
@@ -67,9 +68,33 @@ public struct NavigationSession: Sendable {
         case notAnOutdoorOrigin
     }
 
+    /// An option as the options screen shows it. `RankedResult` names routes by ID only.
+    public struct RankedRoute: Sendable, Equatable {
+        public let route: Route
+        public let explanation: String?
+    }
+
+    /// Everything the options screen needs. `options` is in ranked order and the first is already selected.
+    public struct PlannedTrip: Sendable {
+        public var session: NavigationSession
+        public let options: [RankedRoute]
+        public let ranking: RankedResult
+    }
+
     /// `Outcome` isn't an `Error`, so `plan` wraps whatever `baselineRoute` answered.
     public struct PlanFailure: Error, Equatable {
         public let outcome: Outcome
+
+        public var message: String {
+            switch outcome {
+            case .noRouteUnderConstraints: "No route from here fits your accessibility settings."
+            case .privateAccessOnly: "That place can only be reached through private areas."
+            case .blockedByExclusions: "Every way there passes something reported blocked."
+            case .unresolvedEndpoint: "We couldn't find that place on the map."
+            case .samePlace, .destinationReached: "You're already there."
+            case .noRoute, .path: "No route found between these places."
+            }
+        }
     }
 
     public enum RerouteFailure: Sendable, Hashable {
@@ -87,6 +112,24 @@ public struct NavigationSession: Sendable {
         case suppressed
         case recorded
         case keptRoute(RerouteFailure)
+
+        /// What to tell the user. A switch adds the session's `lastRerouteChangeMS`, and a walk out of a blocked span
+        /// says so rather than presenting itself as an ordinary route.
+        public var message: String {
+            switch self {
+            case .switched(let route) where route.usesExcludedEdges: "Head back the way you came, then follow the new route."
+            case .switched: "Route updated."
+            case .atDestination: "You're already at your destination."
+            case .suppressed: "Your route was just updated. Try again in a moment."
+            case .recorded: "Thanks. We'll avoid that for the rest of this trip."
+            case .keptRoute(.noRouteUnderConstraints): "No route from here fits your accessibility settings. Keeping your current route."
+            case .keptRoute(.noRoute): "No route found from here. Keeping your current route."
+            case .keptRoute(.privateAccessOnly): "That place can only be reached through private areas. Keeping your current route."
+            case .keptRoute(.unresolvedEndpoint): "We couldn't find that place on the map. Choose where you are."
+            case .keptRoute(.blockedByExclusions): "Every way from here passes something you reported blocked. Keeping your current route."
+            case .keptRoute(.noKnownOrigin): "We don't know where you are. Choose your location to reroute."
+            }
+        }
     }
 
     /// Edges, as "Passage blocked" names them, or a vertical link, connector or entrance by its reference ID.
@@ -107,6 +150,8 @@ public struct NavigationSession: Sendable {
     public private(set) var arrivalResult: ArrivalResult?
     private var arrivalStartedAt: TimeInterval?
     private var lastGPSAt: TimeInterval?
+    /// After an undone arrival, someone still standing at the point isn't arriving again until they've left it.
+    private var arrivalAwaitsDeparture = false
     public private(set) var state: State = .planned
     public private(set) var leg: Leg
     /// Exclusions accumulate here and last the trip; only a successful `relaxConstraint` drops anything.
@@ -120,6 +165,7 @@ public struct NavigationSession: Sendable {
     /// Stays set after a reroute replaces the active route. A reroute can fall back to `standard`, so reading the
     /// active route's labels would lose the user's choice after one fallback.
     public private(set) var selectedPathID: String
+    /// Into `activeRoute.instructions`, across every leg.
     public private(set) var stepIndex = 0
     public private(set) var events: [Event] = []
     /// A date rather than a flag, because a flag can't expire.
@@ -128,6 +174,8 @@ public struct NavigationSession: Sendable {
     /// Keeps a known-blocked route visible and retried after its hold ends.
     public private(set) var activeRouteBlocked = false
     public private(set) var lastRerouteAt: Date?
+    /// New route time minus what was left of the old one, for the "+N min" notice, which progress can't say once reset.
+    public private(set) var lastRerouteChangeMS: Int?
     /// Direction of travel by edge ID, for walking out of a blocked span. The first recorded direction stays, because
     /// re-reporting while walking out would otherwise flip it and block the way out.
     public private(set) var spanTravel: [Int: Bool] = [:]
@@ -143,10 +191,42 @@ public struct NavigationSession: Sendable {
         let outcome = search.baselineRoute(from: origin.endpoint, to: destination.endpoint, constraints: hardRules)
         guard case .path(let path) = outcome else { return .failure(PlanFailure(outcome: outcome)) }
         let id = UUID()
-        let baseline = search.makeRoute(path, tripID: id, role: .baseline, origin: origin.endpoint, now: now)
+        let baseline = search.makeRoute(path, tripID: id, role: .baseline, origin: origin.endpoint,
+                                      destination: destination.room, now: now)
         return .success(NavigationSession(id: id, destination: destination, constraints: hardRules,
                                           positioning: positioning, baseline: baseline,
                                           indoorPositioningMode: indoorPositioningMode))
+    }
+
+    /// From a request to a session with ranked options, searching once. A baseline drops the all-indoor label unless the
+    /// user asked for Stay Indoors: ranking searches all-indoor on every run, and a label from that would make later
+    /// reroutes keep indoors for someone who never asked.
+    public static func planTrip(origin: ResolvedEndpoint, destination: ResolvedEndpoint, constraints: Constraints,
+                                preference: Preference?, weather: WeatherContext? = nil, positioning: Positioning,
+                                search: RouteSearch, now: Date,
+                                indoorPositioningMode: IndoorPositioningMode = .manual) async -> Result<PlannedTrip, PlanFailure> {
+        switch plan(origin: origin, destination: destination, constraints: constraints, positioning: positioning,
+                    search: search, now: now, indoorPositioningMode: indoorPositioningMode) {
+        case .failure(let failure): return .failure(failure)
+        case .success(var session):
+            let baseline = session.activeRoute.path
+            let (ranking, found) = await RouteRankingEngine.rankedAlternatives(
+                tripId: session.id.uuidString, search: search, origin: origin.endpoint, destination: destination.endpoint,
+                constraints: session.constraints, baseline: baseline, preference: preference, weather: weather)
+            let offered = ranking.options.compactMap { option in found.paths.first { $0.pathID == option.routeId } }
+            let baselineLabels = preference?.preset == .stayIndoors ? found.baselineLabels
+                : found.baselineLabels.filter { $0 != .allIndoor }
+            session.attachOptions(offeredPaths: offered, baselineLabels: baselineLabels, now: now, search: search)
+            let options = ranking.options.compactMap { option in
+                session.options.first { $0.path.pathID == option.routeId }.map {
+                    RankedRoute(route: $0, explanation: option.explanation)
+                }
+            }
+            if let top = options.first, top.route.path.pathID != session.selectedPathID {
+                session.activate(top.route)
+            }
+            return .success(PlannedTrip(session: session, options: options, ranking: ranking))
+        }
     }
 
     private init(id: UUID, destination: ResolvedEndpoint, constraints: Constraints, positioning: Positioning,
@@ -171,6 +251,40 @@ public struct NavigationSession: Sendable {
         return Self.requiresPositioning(leg)
     }
 
+    public var currentInstruction: RouteInstruction { activeRoute.instructions[stepIndex] }
+    public var remainingInstructions: [RouteInstruction] { Array(activeRoute.instructions[stepIndex...]) }
+    public var currentRouteLeg: RouteLeg { activeRoute.leg(atStep: stepIndex) }
+    public var remainingTimeMS: Int { remainingInstructions.reduce(0) { $0 + $1.timeMS } }
+    public var isOnFinalStep: Bool { stepIndex == activeRoute.instructions.count - 1 }
+    /// True once the route won't leave its last indoor stretch, where NAV-6 offers "I've arrived".
+    public var isOnFinalIndoorLeg: Bool {
+        guard let last = activeRoute.legs.last, last.mode == .indoor else { return false }
+        return last.instructions.contains(stepIndex)
+    }
+    public var offersManualArrival: Bool { isOnFinalStep || isOnFinalIndoorLeg }
+    /// Tapping past a step confirms its end, so this is the last place the user is known to have reached.
+    public var lastConfirmedLandmark: Room? { activeRoute.instructions[..<stepIndex].last { $0.landmark != nil }?.landmark }
+    /// One choice per room along the route, in walking order, for "Fix my location".
+    public var routeLandmarks: [Room] {
+        var seen = Set<String>()
+        return activeRoute.instructions.compactMap(\.landmark).filter { seen.insert($0.roomID).inserted }
+    }
+    /// The reroute start when the user doesn't say otherwise. A temporary node has no ID to reuse, and appears only at a
+    /// route's ends, so those come from the route.
+    public var currentStepOrigin: ResolvedEndpoint {
+        let path = activeRoute.path
+        let isOutdoor = currentRouteLeg.mode == .outdoor
+        let origin: Endpoint = switch currentInstruction.edgeOccurrences.first.map({ path.nodeIDs[$0] }) {
+        case .some(let node) where node >= 0: Endpoint(node: node)
+        case .some: activeRoute.origin
+        case nil where isOnFinalStep:
+            path.nodeIDs.last.flatMap { $0 >= 0 ? Endpoint(node: $0) : nil }
+                ?? Endpoint(x: path.destinationPoint.x, y: path.destinationPoint.y)
+        case nil: activeRoute.origin
+        }
+        return ResolvedEndpoint(type: isOutdoor ? .outdoorPoint : .indoorRoom, endpoint: origin, room: nil)
+    }
+
     /// The labels of the option the user picked, which every reroute keeps asking for.
     public var pickedLabels: [SearchLabel] { optionLabels[selectedPathID] ?? [] }
 
@@ -181,8 +295,8 @@ public struct NavigationSession: Sendable {
 
     /// Ranking's result, in a second step because `alternativeRoutes` needs the baseline path first. `rankRoutes` is
     /// async, so a late result isn't a caller mistake: after Go only the baseline's labels apply, and in `arrived` or
-    /// `ended` it does nothing. A baseline keeps all-indoor and exclude-stairs but not mostly-outdoor, because ranking
-    /// requests those two only when the user asks, while it requests mostly-outdoor on every run.
+    /// `ended` it does nothing. A baseline keeps exclude-stairs but not mostly-outdoor, because ranking requests the
+    /// first only when the user asks and the second on every run; `planTrip` settles all-indoor, which depends on the preset.
     public mutating func attachOptions(offeredPaths: [RoutePath], baselineLabels: [SearchLabel], now: Date,
                                        search: RouteSearch) {
         precondition(offeredPaths.count <= 3, "ranking offers at most 3 options")
@@ -196,7 +310,8 @@ public struct NavigationSession: Sendable {
             && path.nodeIDs.first == baseline.path.nodeIDs.first && path.destinationPoint == destinationPoint
             && search.meetsConstraints(path, constraints) {
             kept.append(options.first { $0.path.pathID == path.pathID }
-                ?? search.makeRoute(path, tripID: id, role: .alternative, origin: baseline.origin, now: now))
+                ?? search.makeRoute(path, tripID: id, role: .alternative, origin: baseline.origin,
+                                   destination: destination.room, now: now))
             optionLabels[path.pathID] = path.labels
         }
         options = kept
@@ -230,20 +345,33 @@ public struct NavigationSession: Sendable {
         try move(to: .tracking, trigger: .indoorPositionConfident)
     }
 
-    /// Manual guidance advances steps while remaining in `started` until the leg ends.
+    /// Manual guidance advances steps while remaining in `started`. A tap past a leg's last step ends that leg, so a
+    /// positioned leg can't be tapped through; the last step stops here, because only NAV-6 can arrive.
     public mutating func advanceStep() throws {
-        guard state == .started, !Self.requiresPositioning(leg) else {
+        guard state == .started, !Self.requiresPositioning(leg), !isOnFinalStep else {
             throw SessionError.invalidOperation
         }
         stepIndex += 1
         events.append(Event(from: state, to: state, trigger: .stepAdvanced))
+        let next = Self.leg(outdoor: currentRouteLeg.mode == .outdoor, positioning)
+        guard next != leg else { return }
+        leg = next
+        clearHold()
+        try move(to: .started, trigger: .legEnded)
     }
 
-    /// A new leg shouldn't inherit the old one's hold or failure.
+    /// Jumps to the first step of the next leg of that kind, and stays put when none is ahead: "I'm inside" can be said
+    /// where the route doesn't expect it. A new leg shouldn't inherit the old one's hold or failure.
     public mutating func advanceLeg(to next: LegKind) throws {
         guard isGuiding else { throw SessionError.invalidOperation }
         leg = Self.leg(outdoor: next == .outdoor, positioning)
-        stepIndex = 0
+        let mode: RouteLeg.Mode = next == .outdoor ? .outdoor : .indoor
+        let current = currentRouteLeg
+        if current.mode != mode, let target = activeRoute.legs.first(where: {
+            $0.mode == mode && !$0.instructions.isEmpty && $0.instructions.lowerBound >= current.instructions.upperBound
+        }) {
+            stepIndex = target.instructions.lowerBound
+        }
         clearHold()
         try move(to: .started, trigger: .legEnded)
     }
@@ -373,6 +501,34 @@ public struct NavigationSession: Sendable {
         try acceptArrival(trigger: trigger)
     }
 
+    /// NAV-3's single entry for live positions: starts tracking on a good enough fix, moves outdoor steps along, and feeds
+    /// NAV-6. Bad fixes change nothing, because noise is expected here rather than a caller's mistake. Door switching and
+    /// off-route detection stay manual in the demo, so a position never ends a leg.
+    public mutating func receive(_ fix: LocationFix, receivedAt: Date) throws {
+        guard isGuiding, case .outdoor(positioningEnabled: true) = leg else { return }
+        let current = currentRouteLeg
+        let nearest = current.mode == .outdoor ? activeRoute.nearestEdge(to: fix.point, in: current.edgeOccurrences) : nil
+        if state == .started, fix.isAccurate, let nearest, nearest.distanceM <= 30 { try move(to: .tracking, trigger: .gpsAccurate) }
+        if state == .tracking, fix.isAccurate, let nearest, nearest.distanceM <= 30 { advanceOutdoorStep(to: fix.point) }
+        try arrivalGPS(point: fix.point, accuracyM: fix.accuracyM, sampledAt: fix.sampledAt.timeIntervalSinceReferenceDate,
+                       receivedAt: receivedAt.timeIntervalSinceReferenceDate)
+    }
+
+    /// Takes the earliest step close to as near as any: a route can double back alongside itself, and a jump ahead onto a
+    /// parallel path couldn't be undone, since steps only move forward. Stops at the leg's last step for "I'm inside".
+    private mutating func advanceOutdoorStep(to point: MapPoint) {
+        let current = currentRouteLeg
+        let steps = activeRoute.instructions.indices.filter { current.instructions.contains($0) && $0 > stepIndex }
+        let span = max(current.edgeOccurrences.lowerBound, currentInstruction.edgeOccurrences.first ?? 0)..<current.edgeOccurrences.upperBound
+        guard !span.isEmpty, let nearest = activeRoute.nearestEdge(to: point, in: span) else { return }
+        let earliest = span.first { occurrence in
+            activeRoute.nearestEdge(to: point, in: occurrence..<(occurrence + 1)).map { $0.distanceM <= nearest.distanceM + 10 } ?? false
+        } ?? nearest.occurrence
+        guard let reached = steps.last(where: { activeRoute.instructions[$0].edgeOccurrences.first.map { $0 <= earliest } ?? false }) else { return }
+        stepIndex = reached
+        events.append(Event(from: state, to: state, trigger: .stepAdvanced))
+    }
+
     /// LOC-A2 owns the indoor evidence; suggest mode must never end a trip automatically.
     public mutating func indoorArrivalSignal() throws {
         guard destination.type == .indoorRoom, indoorPositioningMode == .automatic,
@@ -388,11 +544,16 @@ public struct NavigationSession: Sendable {
               accuracyM.isFinite, (0...20).contains(accuracyM),
               sampledAt.isFinite, receivedAt.isFinite,
               (0...2).contains(receivedAt - sampledAt),
-              lastGPSAt.map({ sampledAt > $0 }) ?? true,
-              hypot(point.x - destinationPoint.x, point.y - destinationPoint.y) <= 15 else {
+              lastGPSAt.map({ sampledAt > $0 }) ?? true else {
             resetArrivalCountdown()
             return
         }
+        guard hypot(point.x - destinationPoint.x, point.y - destinationPoint.y) <= 15 else {
+            arrivalAwaitsDeparture = false
+            resetArrivalCountdown()
+            return
+        }
+        guard !arrivalAwaitsDeparture else { return }
         if let lastGPSAt, sampledAt - lastGPSAt > 2 { resetArrivalCountdown() }
         if arrivalStartedAt == nil { arrivalStartedAt = sampledAt }
         lastGPSAt = sampledAt
@@ -412,6 +573,17 @@ public struct NavigationSession: Sendable {
         try move(to: .arrived, trigger: trigger)
         arrivalResult = ArrivalResult(sessionID: id, destination: destination)
         resetArrivalCountdown()
+    }
+
+    /// "Not here? Continue directions": back to the final step with nothing recorded, because a trip counts as arrived
+    /// only when it ends.
+    public mutating func undoArrival() throws {
+        guard state == .arrived else { throw SessionError.invalidOperation }
+        try move(to: .started, trigger: .arrivalUndone)
+        stepIndex = activeRoute.instructions.count - 1
+        leg = Self.leg(outdoor: currentRouteLeg.mode == .outdoor, positioning)
+        arrivalResult = nil
+        arrivalAwaitsDeparture = destination.type == .outdoorPoint
     }
 
     /// Guarded here, because the table also lets `cancel` end an active trip and only an arrived one can finish.
@@ -505,11 +677,12 @@ public struct NavigationSession: Sendable {
         switch search.reroute(from: origin, to: target, constraints: requested,
                               pickedLabels: pickedLabels, spanTravel: spanTravel) {
         case .path(let path):
-            let route = search.makeRoute(path, tripID: id, role: .reroute, origin: origin, supersedes: activeRoute.routeID,
-                                         reason: reason, usesExcludedEdges: search.uses(path, requested), now: now)
+            let route = search.makeRoute(path, tripID: id, role: .reroute, origin: origin, destination: destination.room,
+                                         supersedes: activeRoute.routeID, reason: reason, usesExcludedEdges: search.uses(path, requested), now: now)
             adoptEntrance(target, search)
             let next = Self.firstLeg(of: route, positioning)
             let stayTracking = prior != .started && next == leg && Self.requiresPositioning(next)
+            lastRerouteChangeMS = route.path.metrics.timeMS - remainingTimeMS
             activeRoute = route
             routeHistory.append(route)
             leg = next
@@ -547,7 +720,7 @@ public struct NavigationSession: Sendable {
              (.deviated, .ended),
              (.rerouting, .tracking), (.rerouting, .started),
              (.paused, .started), (.paused, .tracking), (.paused, .deviated), (.paused, .ended), (.paused, .arrived),
-             (.arrived, .ended): true
+             (.arrived, .started), (.arrived, .ended): true
         default: false
         }
         guard allowed else { throw SessionError.invalidTransition(state, next) }

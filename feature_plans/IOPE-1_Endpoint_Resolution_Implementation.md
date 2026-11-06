@@ -45,6 +45,10 @@ Remaining map-dependent work:
 
 There is no UI in this package. Results expose room choices, IDs, types and readable unresolved reasons for callers. The resolver reports already-inside destinations; live navigation arrival detection remains in RouteSearch. Instruction rendering is outside this package.
 
+## As-you-type search
+
+`suggestions(for:includingEntrances:limit:)` matches room numbers, aliases and building names by prefix, because `resolve(text:)` matches whole keys and returns `notFound` while someone is typing. Shorter keys rank first, so a complete room number beats the longer ones it prefixes. Entrances appear only when picking a start, named after the nearest public room, because the package has no entrance names. `resolve(fix:)` gives a start from a live fix and refuses one worse than 20 m. `UnresolvedReason.message` is written for students and mentions no map zones or coordinates.
+
 ## Verification
 
 `EndpointResolverTests.swift` covers normalization, aliases, both orders, missing text, ambiguous numbers and alias collisions, ordering and the eight-room cap, suite identity and routing, private rooms, missing suite locations, missing/invalid outlines, shared building proximity, the 10 m and 20 m boundaries, projection reference values, GPS building checks, bounded constraint fallback and route integration. Review regression tests also cover room/building-name conflicts, the converter's room-number grammar, empty pickers, deep interiors, concave outlines, GPS-to-outdoor routing, and destination/reroute/exclusion snapping limits. Legacy unlimited snapping and building endpoint node sets are checked explicitly. `MapStoreTests.swift` checks the newly loaded tables and resolves every room and alias in the real package. The existing full routing/oracle suite checks that route behavior, including building endpoints, remains intact.

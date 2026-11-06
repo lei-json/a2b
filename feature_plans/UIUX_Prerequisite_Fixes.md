@@ -1,6 +1,8 @@
 # UI/UX Prerequisites: Things to Fix
 
-Nov 5, 2026 · Checked against `master` at `84b9c4a`
+Nov 5, 2026 · Checked against `master` at `84b9c4a` · Fixes on `fix/ui-search`, one commit per area
+
+Everything in the Status table is done except entrance and connector names, with 262 tests passing on the CI recipe. The sections below keep each item's original problem statement. See "Found while fixing" for what the UI still has to plan around.
 
 The team fixes these backend gaps before UI work starts. The app is a recorded, controlled demo for a course grader: a real native UI for skeletal features, IOPE-A2 and tap-to-advance. MVP and stretch features go in the Figma mockup, not the app.
 
@@ -20,18 +22,27 @@ Nothing here is stretch-goal work. Each item carries one of these tags:
 
 | Prerequisite | Scope | Status | Where it stands |
 | --- | --- | --- | --- |
-| Instruction text | Skeletal fix | Has bugs | Wrong outdoor wording, steps not merged or rounded; see Instructions |
-| Room-number landmarks | Skeletal, unbuilt | Not started | The package has no names to use |
-| Undo arrival | Skeletal, unbuilt | Not started | No `arrived` → `started` move |
-| Route record and legs | Skeletal, unbuilt | Partly built | `Route` exists; legs and some metrics don't |
-| Time per step | Demo plumbing | Not started | `RouteInstruction` has distance only |
-| Step progress | MVP, chosen; final-leg detection is skeletal | Not started | `stepIndex` isn't tied to the instruction list |
-| Trip-planning call | Demo plumbing | Not started | `rankRoutes` drops the paths the session needs |
-| Route ranking | Skeletal fix | Mostly built, has bugs | See Ranking |
-| Thin GPS | MVP, chosen | Not started | No CoreLocation code; the session has hooks only |
-| Map drawing | Demo plumbing | Not started | No route geometry call; assets aren't packaged |
-| Search | Demo plumbing, optional | Partly built | No prefix matching |
-| Entrance and connector names | Demo plumbing, optional | Not started | The package has none |
+| Instruction text | Skeletal fix | Done | `InstructionSynthesizer` |
+| Room-number landmarks | Skeletal, unbuilt | Done | `RouteInstruction.landmark`, `session.lastConfirmedLandmark`, `session.routeLandmarks` |
+| Undo arrival | Skeletal, unbuilt | Done | `session.undoArrival()` |
+| Route record and legs | Skeletal, unbuilt | Done | `Route.legs`, `Route.instructions`, `RouteMetrics.stairs`, `.elevators`, `.connectors` |
+| Time per step | Demo plumbing | Done | `RouteInstruction.timeMS`, `session.remainingTimeMS`, `session.lastRerouteChangeMS` |
+| Step progress | MVP, chosen; final-leg detection is skeletal | Done | `session.currentInstruction`, `.remainingInstructions`, `.isOnFinalStep`, `.isOnFinalIndoorLeg`, `.offersManualArrival` |
+| Trip-planning call | Demo plumbing | Done | `NavigationSession.planTrip` |
+| Route ranking | Skeletal fix | Done | `rankRoutes` is the one path; `rankedRoutes` is removed |
+| Thin GPS | MVP, chosen | Done; live GPS untested | `LocationFeed`, `session.receive`, `resolver.resolve(fix:)`. Needs a device |
+| Map drawing | Demo plumbing | Done | `Route.geometry`, `BundledMap`, `sync_map_assets.sh` |
+| Search | Demo plumbing, optional | Done | `resolver.suggestions(for:includingEntrances:)` |
+| Entrance and connector names | Demo plumbing, optional | Not started | Needs tracing; room-number landmarks stand in |
+
+## Found while fixing
+
+- **Wheelchair accessible can't route the demo trip.** From the start east of GGBL it returns `noRouteUnderConstraints([.stepFree])`, for every room tested. Only 83 of the 261 outdoor junctions have a step-free route to DOW-2114; the 23 stepped outdoor edges cut off the rest. To show the toggle changing a route, use a start west of GGBL such as (276183, 4685858), which goes from 1:27 to 1:56 with two Balanced options. When it fails, `PlanFailure.message` has the text. Check on site that the stepped edges are right.
+- **Hallways to block in the video**, tapping to the step and rerouting from its start on the trip to DOW-2114. These reroute: "Turn left toward room 1370" (+30 s), "Turn right toward room 1540" (+55 s), "Turn left toward room 1571" (+65 s) and, in Dow, "Turn left toward room 2114" (+58 s). These keep the route with `blockedByExclusions`: the last GGBL step, the connector, and the first Dow hallway.
+- **Reroute time can drop.** Blocking the first outdoor step moved the origin's snap and gave -15 s, so the notice needs a "-N min" form as well as "+N min".
+- **A short outdoor turn can join the door step**, as in "Turn right, then enter GG Brown Laboratory, floor 1". That step belongs to the indoor leg, so outdoor progress stops one step before it and "I'm inside" jumps to it.
+- **Landmarks are straight-line nearest**, so one could sit behind a wall. Check the steps used in the video.
+- **Run `sync_map_assets.sh` after every map rebuild.** `theBundledMapMatchesAFreshBuild` fails in CI otherwise.
 
 ## Instructions
 
@@ -116,7 +127,7 @@ Demo plumbing, optional. The demo can type the full room number and start from G
 ## Demo behavior the backend must support
 
 - **Reroute.** Switches immediately with a "+N min" notice and no preview, which the session already does. The origin defaults to the start of the current step and can be changed. Always pass one, because `reportUnavailable` with none holds for 60 s (`noKnownOrigin`).
-- **Blocked step.** Use `RouteInstruction.edgeOccurrences` through `path.halfEdges` to get edge IDs. Only three blocks were tested, on the trip to DOW-2001. GGBL corridor edge 160 rerouted. GGBL corridor edge 157 and the connector both returned `keptRoute(blockedByExclusions)`. Being in GGBL doesn't guarantee a detour, so pick the hallway for the video by testing it. No Dow hallway was tested.
+- **Blocked step.** Use `RouteInstruction.edgeOccurrences` through `path.halfEdges` to get edge IDs. `Route.edgeIDs(of:)` does this. Being in GGBL doesn't guarantee a detour; "Found while fixing" lists what was tested.
 - **Reroute messages.** The UI needs text for every `RerouteResult`, plus `usesExcludedEdges` ("head back the way you came").
 - **Presets.** Fastest, Balanced and Stay Indoors, with Fastest preselected. Send it explicitly: no preference and Fastest both gave one route in testing.
 - **Avoid stairs.** Shown in the app but held in UI state only. Never send it as `fewerFloorChanges`: Fastest with that modifier went from one option to three, which would look as if the app found stair-free routes.
@@ -128,12 +139,12 @@ Start east of GGBL at map point (276498, 4685981) and go to DOW-2114.
 
 | Option | Time | Outside | Explanation |
 | --- | --- | --- | --- |
-| Alternative | 7:34 | 4:47 | about the same time, 1 min less outside |
-| Alternative | 7:28 | 4:56 | about the same time |
-| Baseline | 7:17 | 5:22 | about the same time |
+| Alternative | 7:33 | 4:46 | about the same time, 1 min less outside |
+| Alternative | 7:28 | 4:55 | about the same time |
+| Baseline | 7:17 | 5:21 | about the same time |
 
 - **Presets on this map.** Across 1,755 sampled trips, Balanced and Stay Indoors offered the same set of routes every time, and all 1,153 trips starting in a room had one option. Of the 201 trips with several options, Stay Indoors reordered 33 and changed the top pick on 25. It doesn't visibly change this trip, so the real indoor comparison comes from Figma.
-- **Rerun after the ranking fixes.** The overlap filter and all-indoor change can alter these options.
+- **Rerun after the ranking fixes.** Done: both Balanced and Stay Indoors still give these three options, and Fastest gives the baseline alone, reading "Fastest route".
 - **Check on site.** This trip hasn't been checked on the map or walked.
 
 ## Deferred to Figma or later
@@ -162,4 +173,3 @@ These aren't needed for the skeletal demo:
 - **Exhibit E-DA** still describes the replacement preview (S5), and passive indoor steps.
 - **Proposal lifecycle diagram** is an embedded image and doesn't show the way back from `arrived`.
 - **Proposal text:** "I'm here" remains at line 1588.
-- **NAV-1 plan** (`feature_plans/NAV-1_Navigation_Session_Implementation_Proposal.md`) still shows `arrived` → `ended` as the only exit.

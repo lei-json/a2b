@@ -1,10 +1,10 @@
 # RouteFinder: architecture and design guide
 
-This Swift package provides the routing core for A2B: it loads the read-only map package built by `tools/convert`, derives a route index once, and supports endpoint resolution, baseline and reroute searches, ranked alternatives, navigation-session state, and route instructions. Search, navigation, ranking, and instruction synthesis remain independent of UI and platform location APIs. This guide explains the package architecture and the reasons behind it; code doc comments hold line-level detail.
+This Swift package provides the routing core for A2B: it loads the read-only map package built by `tools/convert`, derives a route index once, and supports endpoint resolution, baseline and reroute searches, ranked alternatives, navigation-session state, and route instructions. Search, navigation, ranking, and instruction synthesis remain independent of UI and platform location APIs; only `LocationFeed.swift` touches CoreLocation. This guide explains the package architecture and the reasons behind it; code doc comments hold line-level detail.
 
 **IOPE-1:** The package also loads the existing directory and resolves typed endpoints; see [implementation and remaining map requirements](../../feature_plans/IOPE-1_Endpoint_Resolution_Implementation.md). Building-only resolution selects a reachable marked entrance by shortest walking distance and retains that entrance through alternatives and rerouting, unless that door itself is reported blocked (section 12.1). The existing connector-inclusive `buildingEndpoint()` API is unchanged and is not used for IOPE-1 selection.
 
-**Completed navigation features:** NAV-1 models the session lifecycle and logs each state transition with its trigger; RANK-2 requests and filters RouteFinder-generated alternatives; IOPE-4 turns a `RoutePath` into edge-accounted instructions. Their package APIs are summarized in [implemented feature APIs](#implemented-feature-apis).
+**Completed navigation features:** NAV-1 models the session lifecycle and logs each state transition with its trigger; `planTrip` goes from a request to a session with ranked options; RANK-2 requests and filters RouteFinder-generated alternatives; IOPE-3 builds the route record with its legs; IOPE-4 turns a `RoutePath` into edge-accounted instructions; NAV-3's thin GPS feeds positions to the session. Their package APIs are summarized in [implemented feature APIs](#implemented-feature-apis).
 
 **IOPE-A2 and IOPE-A3:** `NavigationSession` owns the trip, its exclusions and every reroute; see [section 12](#12-rerouting-and-trip-exclusions-iope-a2-iope-a3).
 
@@ -30,7 +30,7 @@ The test suite includes routing oracles, endpoint and map validation, route rank
 
 ## 2. Running it
 
-Needs a Mac with Xcode 26 (Swift 6.2+) and the converter's conda environment `a2b`. Build output is never committed, so the tests read their data from environment variables, and a missing file fails the test rather than skipping it.
+Needs a Mac with Xcode 26 (Swift 6.2+) and the converter's conda environment `a2b`. `build/` is never committed, so the tests read their data from environment variables, and a missing file fails the test rather than skipping it. The app's own copy of the map is committed under `Sources/MapStore/Resources`: run `./sync_map_assets.sh` after rebuilding the map, or `theBundledMapMatchesAFreshBuild` fails.
 
 ```bash
 conda activate a2b
@@ -97,8 +97,9 @@ CI (`.github/workflows/route.yml`) runs exactly these steps on a macOS runner, f
  RANK-2 ─ Request ──┘     │  same_place / unresolved_endpoint             │ nothing found
                           ▼                                               ▼
                     Outcome                                         diagnosis re-runs → typed failure
- RouteSearch + RankingRequest ──► rankedRoutes ──► baseline + accepted alternatives
- RoutePath + MapGraph ──────────► InstructionSynthesizer ──► ordered RouteInstructions
+ request + Preference ──────────► NavigationSession.planTrip ──► session + ranked options with explanations
+ RoutePath + MapGraph ──────────► makeRoute ──► Route: legs, instructions, geometry
+ LocationFix ───────────────────► session.receive ──► tracking, outdoor steps, NAV-6 arrival
  NavigationSession ────────────► state + trigger-stamped lifecycle events
 ```
 
@@ -111,10 +112,13 @@ CI (`.github/workflows/route.yml`) runs exactly these steps on a macOS runner, f
 | `RouteFinder/Search.swift` | `Filter`, `Trip`, the binary heap, A\*, the 5 m arrival check |
 | `RouteFinder/Overlay.swift` | GPS snapping and the per-request temporary-node overlay |
 | `RouteFinder/RouteFinder.swift` | Route and alternative search APIs, resolution, blocked-span halves, report expansion, failure diagnosis, `path_id`, standard-cost metrics |
-| `RouteFinder/Route.swift` | The thin immutable `Route` record and its builder (IOPE-3 extends it) |
-| `RouteFinder/Ranking.swift` | RANK-2 trigger selection, alternative request, speed and distinctness filters |
-| `RouteFinder/NavigationSession.swift` | The trip: planning, options, route history, exclusions, the one reroute path, the hold and rate limit, NAV-6 arrival rules, the state machine |
-| `RouteFinder/Instructions.swift` | IOPE-4 instruction types and route-to-instruction synthesis |
+| `MapStore/BundledMap.swift` | The map committed with the package, its floorplan URLs and the OpenStreetMap attribution |
+| `RouteFinder/Route.swift` | The immutable `Route` record and its builder: legs, instructions, drawable geometry |
+| `RouteFinder/LocationFeed.swift` | `LocationFix`, and live, replayed and simulated fixes as streams |
+| `RouteFinder/Ranking.swift` | RANK-2's speed and distinctness filter |
+| `RouteFinder/Ranking/RouteRankingEngine.swift` | Triggers, the alternative request, scoring, pruning and the 1.5 s budget |
+| `RouteFinder/NavigationSession.swift` | The trip: `planTrip`, step progress, GPS intake, undoing an arrival, options, route history, exclusions, the one reroute path, the hold and rate limit, NAV-6 arrival rules, the state machine |
+| `RouteFinder/Instructions.swift` | IOPE-4 steps: wording, 5 m merging and rounding, time per step, room-number landmarks |
 
 **Three architectural rules:**
 
@@ -134,11 +138,39 @@ These features build on route search while keeping their responsibilities explic
 
 ### RANK-2 alternative generation
 
-`RouteSearch.rankedRoutes(from:to:constraints:baseline:request:)` returns the baseline alone when neither a non-Fastest preference nor a weather trigger applies. Otherwise it requests all-indoor, mostly-outdoor, the optional exclude-stairs profile, and up to three cumulative penalty rounds. RouteFinder creates and validates each candidate under the original trip filter; ranking does not manufacture routes. It returns the baseline first and drops duplicate `pathID`s, candidates beyond `1.5 × baseline + 5 minutes`, and candidates sharing more than 80% of the shorter route's length with a kept route. A targeted route may pass the overlap filter when its outdoor time or floor-change count differs materially from each kept route.
+`RouteRankingEngine.rankRoutes` returns the baseline alone when neither a non-Fastest preference nor a weather trigger applies; an explicit Fastest blocks the weather trigger. Otherwise it requests all-indoor, mostly-outdoor, the optional exclude-stairs profile, and up to three cumulative penalty rounds, whatever the preset. RouteFinder creates and validates each candidate under the original trip filter; ranking does not manufacture routes. `RouteSearch.distinctAlternatives` then drops candidates beyond `1.5 × baseline + 5 minutes` and candidates sharing more than 80% of the shorter route's length with a kept route. A targeted route may pass the overlap filter when its outdoor time or floor-change count differs materially from each kept route. The search, the filter and scoring all run inside the 1.5 s budget; `alternativeRoutes` stops between searches when cancelled, and a timeout returns the baseline alone.
+
+### Planning a trip
+
+`NavigationSession.planTrip(origin:destination:constraints:preference:weather:positioning:search:now:)` plans the baseline, ranks, attaches the options and selects the top pick, searching once. `PlannedTrip.options` is in ranked order with each explanation. A failure is a `PlanFailure`, whose `message` is written for the user. A baseline shown alone reads "Fastest route", or "Fastest route, no alternatives found" when alternatives were looked for.
+
+### IOPE-3 route record
+
+`Route` carries `legs`, split by mode and floor, which cover its half-edges and instructions exactly, in order. A step belongs to the leg it ends on. `Route.geometry` gives one line per half-edge in map metres, clipped where GPS snapping split an edge. `RouteMetrics` adds `stairs`, `elevators` (rides, so consecutive elevator edges count once) and `connectors`.
+
+### Step progress and undoing an arrival
+
+`stepIndex` indexes `activeRoute.instructions` across the whole route. `currentInstruction`, `remainingInstructions`, `remainingTimeMS`, `currentRouteLeg`, `isOnFinalStep`, `isOnFinalIndoorLeg` and `offersManualArrival` read from it. `advanceStep` stops at the last step and refuses on a positioned leg; a tap past a leg's last step ends that leg. `advanceLeg` jumps to the first step of the next leg of that kind, and stays put when none is ahead.
+
+`lastConfirmedLandmark`, `routeLandmarks` and `currentStepOrigin` serve "last confirmed", "Fix my location" and the default reroute start. After a reroute, `lastRerouteChangeMS` holds the time change for the "+N min" notice, and `RerouteResult.message` has text for every result.
+
+`undoArrival` returns from `arrived` to `started` on the final step, clears `arrivalResult` and records nothing. An outdoor destination re-arms only after GPS leaves the 15 m radius.
+
+### Thin GPS (NAV-3, demo scope)
+
+`LocationFeed` gives `live()`, `replay(_:speed:)` and `simulatedWalk(along:)` as plain streams of `LocationFix`, a position in map metres. `session.receive(_:receivedAt:)` is the one entry: it starts tracking on a good fix, moves outdoor steps forward and feeds NAV-6, and never ends a leg. `resolver.resolve(fix:)` gives a start location and refuses a fix worse than 20 m. Automatic door switching, off-route detection, background tracking and GPS indoors are out of scope. The app must declare `NSLocationWhenInUseUsageDescription`.
+
+### Search
+
+`resolver.suggestions(for:includingEntrances:limit:)` matches room numbers, aliases and building names by prefix as someone types. `resolve(text:)` still settles on one place once a choice is made. Entrances appear only when picking a start, named after the nearest public room, because the package has no entrance names.
+
+### Bundled map
+
+`BundledMap.load()` and `BundledMap.floorplanURL(_:)` read the committed copy. Keep `BundledMap.attribution` visible on the map.
 
 ### IOPE-4 instruction synthesis
 
-`InstructionSynthesizer.instructions(for:in:)` returns `RouteInstruction` values beginning with `.start` and ending with `.arrive`. Each instruction records the indexes of its route half-edge occurrences, so merged straight runs account for every traversed edge once, including split edges and repeated edge IDs. Turn classification uses the incoming hallway's final-segment bearing and outgoing hallway's first-segment bearing, reversed for backward travel, and applies the published angle bands only at real junctions. Feature steps cover stairs, elevators, entrances, and connectors. Building entry/exit announcements follow node building changes; entry includes its floor label and the matching-level phrase when another building uses a different label at the same numeric level.
+`InstructionSynthesizer.instructions(for:in:destination:)` returns `RouteInstruction` values beginning with `.start` and ending with `.arrive`. Each instruction records the indexes of its route half-edge occurrences, so merged runs account for every traversed edge once, including split edges and repeated edge IDs. Turn classification uses the incoming hallway's final-segment bearing and outgoing hallway's first-segment bearing, reversed for backward travel, and applies the published angle bands only at real junctions. Feature steps cover stairs, elevators, doors and connectors; a door is one step, and a connector crossing is one sentence with the far building, its floor label and the matching-level phrase. A run after a turn belongs to that turn, steps under 5 m merge into the next one, and distances round to 5 m. Each step also has `timeMS`, `floorID` and a room-number `landmark`. The arrival step names the destination room.
 
 ## 5. The core algorithm, step by step
 
@@ -333,12 +365,12 @@ A: The app ships on iOS, every route-search developer has a Mac, and `swift test
 
 ## 10. Known limitations
 
-- The real package has one floor per building and no outdoor edges, so stairs, elevators, entrances as more than dead ends, width limits, `exit_only` and parallel hallways are exercised only by the fixtures.
-- GPS endpoints on the real package return `unresolved_endpoint` until CX-1 adds outdoor edges.
+- The real package has one floor per building, so stairs, elevators, width limits, `exit_only` and parallel hallways are exercised only by the fixtures.
+- Only 83 of the real package's 261 outdoor junctions have a step-free route to DOW-2114, because 23 stepped outdoor edges cut off the rest.
+- Landmarks are the straight-line nearest public room, so one can sit behind a wall.
+- `LocationFeed.live()` needs a device and hasn't been run; the tests use simulated walks.
 - Private rooms cut off from public space return `private_access_only`; using private corridors for the last stretch is a possible later improvement.
 - The mostly-outdoor connector surcharge (60 s per transition, 120 s per crossing) is a proposal, to be tuned once CX-1 gives real indoor-vs-outdoor pairs.
-- `Route` is the thin record from IOPE-A2/A3; full legs and the remaining metrics are still IOPE-3's.
-- IOPE-3 must merge consecutive edges of one elevator into a single ride; the search may return 1 → 3 → 5 where costs tie with 1 → 5.
 - Temporary points are fingerprinted in decimetres, so a reroute after a restored session can snap to a different edge near a junction.
 
 ---
@@ -442,7 +474,7 @@ The search already knew how to reroute and how to avoid excluded edges. This wor
 
 **State afterwards.** A session in `tracking` or `deviated` stays in `tracking` if it kept the old route, or if the new first leg is positioned and the same kind as the current one. Everything else goes to `started`, so a reroute never skips the check that a GPS fix is good enough.
 
-**Options and labels.** `attachOptions` runs after planning, because `alternativeRoutes` needs the baseline path first. Labels are stored per `pathID` and read through `pickedLabels`, never from the active route, because a reroute can fall back to `standard` and would otherwise lose the user's choice. A baseline keeps all-indoor and exclude-stairs but not mostly-outdoor, which ranking requests on every run. After Go, only the baseline's labels apply.
+**Options and labels.** `attachOptions` runs after planning, because `alternativeRoutes` needs the baseline path first. Labels are stored per `pathID` and read through `pickedLabels`, never from the active route, because a reroute can fall back to `standard` and would otherwise lose the user's choice. A baseline keeps exclude-stairs but not mostly-outdoor, which ranking requests on every run. `planTrip` keeps all-indoor on a baseline only for Stay Indoors, because ranking now searches all-indoor on every run too. After Go, only the baseline's labels apply.
 
 ### 12.2 Hold and rate limit
 
@@ -494,6 +526,7 @@ Forward travel on an excluded edge is never allowed.
 - When the condition ends, call `reportBackOnRoute(now:)`.
 - In `started`, a good fix beyond 30 m makes `gpsFix` throw `inaccurateFix`, and the automatic calls aren't valid yet, so call `rerouteFromHere` from the snapped position.
 - Resolve origins with `resolve(reroutePoint:)`. If it returns no origin, pass nil to `rerouteOffRoute`.
+- `session.receive` is the demo's thin part of this contract: it starts tracking, moves outdoor steps and feeds NAV-6. Off-route detection isn't built, so none of the calls above run automatically in the demo.
 - Measure deviation from the snapped position, using fresh fixes with accuracy of 20 m or better and ignoring fixes inside a footprint. Measured from the raw fix, a user standing off the network would be rerouted every 10 s.
 
 ### 12.7 Testing
@@ -506,8 +539,7 @@ swift test --filter "NavigationSessionTests|ReroutingTests"
 
 ### 12.8 Limitations and open items
 
-- **Nothing passes real ranking results to `attachOptions` yet.** `rankRoutes` reduces alternatives to candidates and returns IDs, so the offered paths and `baselineLabels` are lost. The change has no owner, and tests call `alternativeRoutes` directly.
-- **"Passage blocked" still needs its caller.** A step's edges now come from IOPE-4: `instruction.edgeOccurrences` indexes `path.halfEdges`, so `.edges(step.edgeOccurrences.map { path.halfEdges[$0].edgeID })` is a valid report. Nothing maps `stepIndex` to an instruction yet, so the UI work must pick the step.
+- **"Passage blocked" still needs its caller.** `.edges(route.edgeIDs(of: session.currentInstruction))` is a valid report, with `session.currentStepOrigin` as its origin; the UI makes the call.
 - **Exclusions stay in memory.** NAV-2 must save them and `spanTravel` by stable traced keys, not edge IDs.
 - **Positioning flags are fixed at planning.** Location turned off mid-trip needs a way to change them, which arrives with NAV-3.
 - **A pin route's end can shift.** Reroutes aim at the fixed `destinationPoint`, but excluding the edge under it re-snaps the route's end to the nearest usable edge, up to 20 m away, while GPS arrival still measures 15 m from `destinationPoint`. Manual "I've arrived" still works.
