@@ -6,21 +6,32 @@ The team fixes these backend gaps before UI work starts. The app is a recorded, 
 
 All 222 tests pass on `master` with the CI recipe in `.github/workflows/route.yml`. Plain `swift test` fails with 63 issues because it needs that recipe's environment variables and a built package. This is setup, not a bug. Only one test calls `rankRoutes`, at `BuildingResolutionTests.swift:150`.
 
+## Scope
+
+Nothing here is stretch-goal work. Each item carries one of these tags:
+
+- **Skeletal fix:** a bug or gap in existing skeletal code.
+- **Skeletal, unbuilt:** a skeletal requirement with no code yet.
+- **MVP, chosen:** MVP scope the team chose to include in the demo.
+- **Demo plumbing:** in no feature's scope, but the demo needs it.
+- **Demo plumbing, optional:** cut these first if time gets tight.
+
 ## Status
 
-| Prerequisite | Status | Where it stands |
-| --- | --- | --- |
-| Instruction text | Has bugs | Wrong outdoor wording, steps not merged or rounded; see Instructions |
-| Room-number landmarks | Not started | The package has no names to use |
-| Undo arrival | Not started | No `arrived` → `started` move |
-| Route record and legs | Partly built | `Route` exists; legs and some metrics don't |
-| Step progress | Not started | `stepIndex` isn't tied to the instruction list |
-| Trip-planning call | Not started | `rankRoutes` drops the paths the session needs |
-| Route ranking | Mostly built, has bugs | See Ranking |
-| Thin GPS | Not started | No CoreLocation code; the session has hooks only |
-| Map drawing | Not started | No route geometry call; assets aren't packaged |
-| Search | Partly built | No prefix matching |
-| Map data | Partly built | No entrance or connector names |
+| Prerequisite | Scope | Status | Where it stands |
+| --- | --- | --- | --- |
+| Instruction text | Skeletal fix | Has bugs | Wrong outdoor wording, steps not merged or rounded; see Instructions |
+| Room-number landmarks | Skeletal, unbuilt | Not started | The package has no names to use |
+| Undo arrival | Skeletal, unbuilt | Not started | No `arrived` → `started` move |
+| Route record and legs | Skeletal, unbuilt | Partly built | `Route` exists; legs and some metrics don't |
+| Time per step | Demo plumbing | Not started | `RouteInstruction` has distance only |
+| Step progress | MVP, chosen; final-leg detection is skeletal | Not started | `stepIndex` isn't tied to the instruction list |
+| Trip-planning call | Demo plumbing | Not started | `rankRoutes` drops the paths the session needs |
+| Route ranking | Skeletal fix | Mostly built, has bugs | See Ranking |
+| Thin GPS | MVP, chosen | Not started | No CoreLocation code; the session has hooks only |
+| Map drawing | Demo plumbing | Not started | No route geometry call; assets aren't packaged |
+| Search | Demo plumbing, optional | Partly built | No prefix matching |
+| Entrance and connector names | Demo plumbing, optional | Not started | The package has none |
 
 ## Instructions
 
@@ -35,6 +46,8 @@ All in `app/RouteFinder/Sources/RouteFinder/Instructions.swift`. Seen in real ou
 
 ## Room-number landmarks
 
+IOPE-4 requires landmarks; using room numbers is the team's approach, since the data has nothing else.
+
 - The package has 0 room names, 0 edge names and 0 entrance names, so Figma's "I'm at GGBL lobby" has nothing to name.
 - Attach the nearest public room number to each indoor step, such as "I'm near 2010".
 - The same data drives the advance button, "last confirmed" text, the "Fix my location" list and the reroute start. The session has no last confirmed place yet.
@@ -44,21 +57,20 @@ All in `app/RouteFinder/Sources/RouteFinder/Instructions.swift`. Seen in real ou
 
 All in `NavigationSession.swift`.
 
-- **Undoing an arrival** needs a new `arrived` → `started` move in `move`. It returns to the final step and clears `arrivalResult`. An undone arrival records nothing. An outdoor destination re-arms only after GPS leaves the 15 m radius.
-- **Step progress.** `advanceStep` has no upper bound, and `advanceLeg` resets `stepIndex` to 0, so it counts within a leg while instructions cover the whole route. Expose the current instruction, the remaining instructions, and whether the final step or final indoor leg has been reached, because NAV-6 offers "I've arrived" there.
-- **Preference lifetime.** Preferences last one trip, so remove `today` and `untilChanged` from `Preference.swift:21-22` and `PreferenceLifetime.swift`.
+- **Undoing an arrival** (skeletal, unbuilt; NAV-1 and NAV-6) needs a new `arrived` → `started` move in `move`. It returns to the final step and clears `arrivalResult`. An undone arrival records nothing. An outdoor destination re-arms only after GPS leaves the 15 m radius.
+- **Step progress** (MVP, chosen; NAV-4 tap-to-advance). `advanceStep` has no upper bound, and `advanceLeg` resets `stepIndex` to 0, so it counts within a leg while instructions cover the whole route. Expose the current instruction, the remaining instructions, and whether the final step or final indoor leg has been reached. That last part is skeletal, because NAV-6 offers "I've arrived" there.
 
 ## Route record
 
-- **Legs.** `Route` has none (`Route.swift:4` says IOPE-3 adds them). Split routes by floor and mode, and map instructions to legs.
-- **Metrics.** `RouteMetrics` (`RouteFinder.swift:108`) lacks stairs, elevators and connectors.
-- **Time per step.** `RouteInstruction` has distance but no time, and "N min left" and the "+N min" reroute notice both need it.
+- **Legs** (skeletal, unbuilt; IOPE-3). `Route` has none (`Route.swift:4` says IOPE-3 adds them). Split routes by floor and mode, and map instructions to legs.
+- **Metrics** (skeletal, unbuilt; IOPE-3). `RouteMetrics` (`RouteFinder.swift:108`) lacks stairs, elevators and connectors.
+- **Time per step** (demo plumbing). `RouteInstruction` has distance but no time, and "N min left" and the "+N min" reroute notice both need it.
 
 ## Ranking
 
-All in `Ranking/RouteRankingEngine.swift`, unless noted.
+All in `Ranking/RouteRankingEngine.swift`, unless noted. Items 2 to 6 are skeletal fixes to RANK-2 through RANK-6.
 
-1. **One trip-planning call.** `rankRoutes` (line 276) searches for alternatives, then returns route IDs only. It drops the paths and `baselineLabels` that `NavigationSession.attachOptions` needs. Add one call from origin, destination, constraints and preference to a session with ranked options and explanations, without searching twice.
+1. **One trip-planning call** (demo plumbing). `rankRoutes` (line 276) searches for alternatives, then returns route IDs only. It drops the paths and `baselineLabels` that `NavigationSession.attachOptions` needs. Add one call from origin, destination, constraints and preference to a session with ranked options and explanations, without searching twice.
 2. **Near-duplicates get through.** Line 322 calls `alternativeRoutes`, which removes only exact repeats. RANK-2's 80% overlap and slow-route filter exists only in the older `rankedRoutes` (`Ranking.swift:21`), which only tests call. Settle on one ranking path.
 3. **All-indoor is often skipped.** Line 315 requests that search only for Stay Indoors. RANK-2 requires all-indoor and mostly-outdoor options whenever both exist.
 4. **Stairs never count.** Lines 288 and 330 build `RouteCandidate(path:)` without `stairFloors`, which defaults to 0. This is hidden today because the map has no stairs.
@@ -70,18 +82,19 @@ All in `Ranking/RouteRankingEngine.swift`, unless noted.
 There is no CoreLocation code. The session has hooks only: `gpsFix`, `reportOffRoute` and `arrivalGPS`.
 
 **In scope:**
-- A real start location, through the existing `EndpointResolver.resolve(latitude:longitude:)`.
-- A live outdoor dot.
-- Outdoor steps that advance from position. This logic doesn't exist, and `advanceStep` refuses on a GPS-enabled leg and in `tracking`, so it needs its own path.
-- NAV-6 GPS arrival.
-- A manual "I'm inside" switch through `advanceLeg`, and a manual "Reroute from here".
-- Replaying a recorded walk as fake data, in case campus GPS is noisy on filming day.
+- A real start location, through the existing `EndpointResolver.resolve(latitude:longitude:)`. (MVP, chosen; NAV-3)
+- A live outdoor dot. (MVP, chosen; NAV-3)
+- Outdoor steps that advance from position. This logic doesn't exist, and `advanceStep` refuses on a GPS-enabled leg and in `tracking`, so it needs its own path. (MVP, chosen; NAV-3)
+- NAV-6 GPS arrival. The rule and its session code are skeletal; feeding it live positions is MVP work from NAV-3. (MVP, chosen)
+- A manual "I'm inside" switch through `advanceLeg`. (MVP, chosen; NAV-4)
+- A manual "Reroute from here". This skeletal IOPE-A3 trigger already works in the session and only needs live GPS as its origin.
+- Replaying a recorded walk as fake data, in case campus GPS is noisy on filming day. (Demo plumbing, optional)
 
 **Out of scope:** automatic door switching, automatic off-route detection, background tracking and GPS while indoors.
 
 ## Map drawing
 
-The whole map is one custom canvas in map metres, indoors and outdoors, so no MapKit and no conversion from metres back to latitude and longitude.
+Demo plumbing. The app can't draw a route or load the map without it. The whole map is one custom canvas in map metres, indoors and outdoors, so no MapKit and no conversion from metres back to latitude and longitude.
 
 - **Route geometry.** `RoutePath` exposes half-edge IDs but no drawable line. A route from a snapped outdoor start uses part of an edge, so add one call that returns the route's points. Outdoor step progress can use it too.
 - **Map assets.** `build/a2b_map.sqlite` and `build/floorplans/` aren't committed and aren't package resources. The app needs a repeatable way to bundle them.
@@ -89,14 +102,16 @@ The whole map is one custom canvas in map metres, indoors and outdoors, so no Ma
 
 ## Search
 
+Demo plumbing, optional. The demo can type the full room number and start from GPS.
+
 - **Prefix matching.** `resolve(text:)` (`EndpointResolver.swift:74`) matches whole keys, so a partly typed room number returns `.notFound`. Add prefix matching for as-you-type results.
 - **Start choices.** It searches rooms and buildings. Picking a start also needs entrances.
 - **Plain text.** `UnresolvedReason.message` can reach students, including "map zone 17N" (`EndpointResolver.swift:38`). Replace these with plain text.
 
 ## Map data
 
-- **Names.** Trace names for the four entrances and one connector.
-- **Coverage.** Only Dow 2 and GGBL 1 exist, with four GGBL entrances, one connector and no `vertical_links`. Floor changes, Elevator out and EECS trips can't run on real data. Dow floor 2 has no exterior doors, so there is no real indoor-versus-outdoor choice on these trips.
+- **Names** (demo plumbing, optional). Trace names for the four entrances and one connector. Room-number landmarks can stand in.
+- **Coverage** (a limit, not a fix). Only Dow 2 and GGBL 1 exist, with four GGBL entrances, one connector and no `vertical_links`. Floor changes, Elevator out and EECS trips can't run on real data. Dow floor 2 has no exterior doors, so there is no real indoor-versus-outdoor choice on these trips.
 
 ## Demo behavior the backend must support
 
@@ -126,7 +141,7 @@ Start east of GGBL at map point (276498, 4685981) and go to DOW-2114.
 These aren't needed for the skeletal demo:
 
 - **Restore (NAV-2).** `Codable`, the restore path, the 2-hour arrived timeout and the Resume card.
-- **Typed preferences (NLP).** The "Keeping you indoors:" prefix in `TradeoffExplainer`.
+- **Typed preferences (NLP).** The "Keeping you indoors:" prefix in `TradeoffExplainer`, and removing `today` and `untilChanged` from `Preference.swift:21-22` and `PreferenceLifetime.swift` so preferences last one trip.
 - **Weather (WX).**
 - **Full NAV-3 and NAV-4.** Automatic switching, off-route detection and GPS while indoors.
 - **Step back.** `previousIndoorStep` isn't implemented.
