@@ -100,6 +100,7 @@ public struct RoutePath: Sendable, Hashable {
     public let costMS: Int
     public let metrics: RouteMetrics
     let segmentLengthsMM: [Int]
+    let segmentTimesMS: [Int]
     public internal(set) var labels: [SearchLabel]
     public let pathID: String
 }
@@ -583,7 +584,7 @@ public struct RouteSearch: Sendable {
         let goal = halves[halves.count - 1].to
         let destinationPoint = MapPoint(x: Double(trip.xMM(goal)) / 1000, y: Double(trip.yMM(goal)) / 1000)
         return RoutePath(destinationPoint: destinationPoint, halfEdges: steps, nodeIDs: slots.map(trip.nodeID), costMS: metrics.timeMS,
-                         metrics: metrics, segmentLengthsMM: halves.map(\.lengthMM), labels: [label],
+                         metrics: metrics, segmentLengthsMM: halves.map(\.lengthMM), segmentTimesMS: halves.map(\.cost), labels: [label],
                          pathID: hexDigits(digest))
     }
 }

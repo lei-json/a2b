@@ -1,8 +1,11 @@
+import Foundation
 import MapStore
 
 public enum InstructionKind: Sendable, Hashable {
     case start, proceed, slightLeft, slightRight, turnLeft, turnRight, uTurn
-    case stairsUp, stairsDown, elevator, entrance, exitBuilding, enterBuilding, takeConnector, arrive
+    case stairsUp, stairsDown, elevator, exitBuilding, enterBuilding, takeConnector, arrive
+
+    fileprivate var isTurn: Bool { [.slightLeft, .slightRight, .turnLeft, .turnRight, .uTurn].contains(self) }
 }
 
 /// A user-facing step. `edgeOccurrences` indexes the route's ordered half-edge list, so repeated edge IDs remain distinct.
@@ -10,12 +13,21 @@ public struct RouteInstruction: Sendable, Hashable {
     public let kind: InstructionKind
     public let text: String
     public let edgeOccurrences: [Int]
+    /// Walked length until the next instruction, rounded to 5 m (4.8.4), so a screen and the text can't disagree.
     public let distanceM: Int
+    /// Unrounded and summing to the route's `timeMS`, so "N min left" can't drift from the time on the summary.
+    public let timeMS: Int
     public let floorLabel: String?
+    /// The floor to draw; nil outdoors. Labels aren't unique across buildings.
+    public let floorID: String?
+    /// The nearest public room where this step ends. The package has no room or hallway names, so a number is what
+    /// "I'm near 2010", "last confirmed" and "Fix my location" can say. Nil outdoors.
+    public let landmark: Room?
 }
 
 public enum InstructionSynthesizer {
-    public static func instructions(for route: RoutePath, in graph: MapGraph) -> [RouteInstruction] {
+    /// `destination` names a suite member, which shares its parent's node; otherwise the room at the last node is named.
+    public static func instructions(for route: RoutePath, in graph: MapGraph, destination: Room? = nil) -> [RouteInstruction] {
         let edges = Dictionary(uniqueKeysWithValues: graph.edges.map { ($0.edgeID, $0) })
         let nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.nodeID, $0) })
         let floors = Dictionary(uniqueKeysWithValues: graph.floors.map { ($0.floorID, $0) })
@@ -25,9 +37,10 @@ public enum InstructionSynthesizer {
             $0.access == .public && $0.kind != .spur && $0.kind != .transition
         }.flatMap { [($0.fromNode, $0), ($0.toNode, $0)] }, by: \.0)
             .mapValues(\.count)
+        let landmarksByFloor = Dictionary(grouping: graph.directory.rooms.filter { !$0.isPrivate && $0.suiteParent == nil },
+                                          by: \.floorID)
 
         func floor(_ nodeID: Int) -> Floor? { nodes[nodeID]?.floorID.flatMap { floors[$0] } }
-        func distance(_ occurrence: Int) -> Double { Double(route.segmentLengthsMM[occurrence]) / 1000 }
         func bearing(_ edge: Edge, forward: Bool, arriving: Bool) -> Double? {
             let source = forward ? (arriving ? edge.endBearingDeg : edge.startBearingDeg)
                                  : (arriving ? edge.startBearingDeg : edge.endBearingDeg)
@@ -48,79 +61,154 @@ public enum InstructionSynthesizer {
             default: .uTurn
             }
         }
-        func buildingChange(from source: Int, to destination: Int) -> (String, String?, InstructionKind)? {
-            let old = floor(source), new = floor(destination)
-            guard old?.buildingID != new?.buildingID else { return nil }
-            guard let new else { return ("Leave \(old.map { buildingName($0.buildingID) } ?? "the building")", nil, .exitBuilding) }
-            let comparison = graph.floors.first {
-                $0.buildingID == old?.buildingID && $0.level == new.level
+        /// The new building, its floor label and, when the label differs at the same level, the comparison that is the
+        /// point of announcing a crossing: Dow floor 2 and GGBL floor 1 are the same level.
+        func arrivalClause(_ new: Floor, comingFrom old: Floor?) -> String {
+            let sameLevel = graph.floors.first { $0.buildingID == old?.buildingID && $0.level == new.level }.flatMap {
+                $0.label == new.label ? nil : ", the same level as \(buildingName($0.buildingID)) floor \($0.label)"
             }
-            let sameLevel = comparison.flatMap {
-                $0.label == new.label ? nil : "the same level as \(buildingName($0.buildingID)) floor \($0.label)"
-            }
-            let suffix = sameLevel.map { ", \($0)" } ?? ""
-            return ("Enter \(buildingName(new.buildingID)), floor \(new.label)\(suffix)", new.label, .enterBuilding)
+            return "\(buildingName(new.buildingID)), floor \(new.label)\(sameLevel ?? "")"
         }
-        func special(_ edge: Edge, forward: Bool, from: Int, to: Int) -> (InstructionKind, String, String?)? {
-            switch edge.transitionType {
-            case .connector:
+        func leaving(_ old: Floor?) -> String { "Leave \(old.map { buildingName($0.buildingID) } ?? "the building")" }
+
+        func step(_ index: Int, _ edge: Edge) -> (InstructionKind, String)? {
+            let (from, to) = (route.nodeIDs[index], route.nodeIDs[index + 1])
+            let (old, new) = (floor(from), floor(to))
+            let crossing = old?.buildingID != new?.buildingID
+            let door = edge.name.map { " through \($0)" } ?? ""
+            switch (edge.kind, edge.transitionType) {
+            // The door announces the crossing, because the link's far end already has the building's floor, which would
+            // put "Enter" before the door. Entering is read from the nodes: `forward` says nothing about the map's outside.
+            case (_, .entrance):
+                return nodes[from]?.kind == .entrance
+                    ? (.enterBuilding, new.map { "Enter \(buildingName($0.buildingID))\(door), floor \($0.label)" } ?? "Enter the building")
+                    : (.exitBuilding, leaving(new) + door)
+            case (.connector, _):
+                let name = edge.name ?? "the connector"
+                return (.takeConnector, crossing ? new.map { "Take \(name) into \(arrivalClause($0, comingFrom: old))" } ?? "Take \(name)" : "Take \(name)")
+            case (.elevator, _):
+                return (.elevator, "Take \(edge.name ?? "the elevator") to floor \(new?.label ?? "unknown")")
+            case (.stair, _):
+                let up = (new?.level ?? 0) > (old?.level ?? 0)
+                return (up ? .stairsUp : .stairsDown, "Take \(edge.name ?? "the stairs") \(up ? "up" : "down") to floor \(new?.label ?? "unknown")")
+            case (.entranceLink, _) where [index - 1, index + 1].contains { doorAt($0) }:
                 return nil
-            case .entrance:
-                return (.entrance, "Pass through\(edge.name.map { " \($0)" } ?? " the entrance")", nil)
-            case .stair, .elevator:
-                return nil
-            case .ramp, nil:
-                if edge.kind == .connector {
-                    return (.takeConnector, "Take connector\(edge.name.map { " \($0)" } ?? "")", nil)
-                }
-                guard edge.kind == .stair || edge.kind == .elevator else { return nil }
-                let up = (floor(to)?.level ?? 0) > (floor(from)?.level ?? 0)
-                return edge.kind == .elevator
-                    ? (.elevator, "Take\(edge.name.map { " \($0)" } ?? " the elevator") to floor \(floor(to)?.label ?? "unknown")", floor(to)?.label)
-                    : (up ? .stairsUp : .stairsDown, "Take\(edge.name.map { " \($0)" } ?? " the stairs") \(up ? "up" : "down")", floor(to)?.label)
+            default:
+                guard crossing else { return nil }
+                return new.map { (.enterBuilding, "Enter \(arrivalClause($0, comingFrom: old))") } ?? (.exitBuilding, leaving(old))
             }
+        }
+        func doorAt(_ index: Int) -> Bool {
+            route.halfEdges.indices.contains(index) && edges[route.halfEdges[index].edgeID]?.transitionType == .entrance
         }
 
-        var result = [RouteInstruction(kind: .start, text: "Start along the route", edgeOccurrences: [], distanceM: 0, floorLabel: nil)]
+        var drafts: [Draft] = []
         var run: [Int] = []
+        func length(_ occurrences: [Int]) -> Int { occurrences.reduce(0) { $0 + route.segmentLengthsMM[$1] } }
+        /// A turn's distance is the walk that follows it, so a run after a turn belongs to that turn.
         func flushRun() {
             guard !run.isEmpty else { return }
-            let meters = Int(run.reduce(0.0) { $0 + distance($1) }.rounded())
-            result.append(RouteInstruction(kind: .proceed, text: "Continue along the hallway", edgeOccurrences: run,
-                                           distanceM: meters, floorLabel: nil))
+            if let last = drafts.indices.last, drafts[last].kind.isTurn {
+                drafts[last].occurrences += run
+                drafts[last].lengthMM += length(run)
+            } else {
+                let outdoors = edges[route.halfEdges[run[0]].edgeID].map { $0.kind == .outdoor || $0.kind == .entranceLink } ?? false
+                drafts.append(Draft(kind: .proceed, text: "Continue along the \(outdoors ? "path" : "hallway")",
+                                    occurrences: run, lengthMM: length(run)))
+            }
             run = []
         }
         for index in route.halfEdges.indices {
             let half = route.halfEdges[index]
             guard let edge = edges[half.edgeID], route.nodeIDs.indices.contains(index + 1) else { continue }
-            let (from, to) = (route.nodeIDs[index], route.nodeIDs[index + 1])
-            let change = buildingChange(from: from, to: to)
-            let feature = special(edge, forward: half.forward, from: from, to: to)
             let turnKind = index > 0 ? edges[route.halfEdges[index - 1].edgeID].flatMap {
-                turn(at: from, incoming: ($0, route.halfEdges[index - 1].forward), outgoing: (edge, half.forward))
+                turn(at: route.nodeIDs[index], incoming: ($0, route.halfEdges[index - 1].forward), outgoing: (edge, half.forward))
             } : nil
-            if let feature {
+            if let (kind, text) = step(index, edge) {
                 flushRun()
-                let addition = change.map { " \($0.0)" } ?? ""
-                result.append(RouteInstruction(kind: feature.0, text: feature.1 + addition,
-                                               edgeOccurrences: [index], distanceM: Int(distance(index).rounded()),
-                                               floorLabel: change?.1 ?? feature.2))
-            } else if let change {
-                flushRun()
-                result.append(RouteInstruction(kind: change.2, text: change.0, edgeOccurrences: [index],
-                                               distanceM: Int(distance(index).rounded()), floorLabel: change.1))
+                let lengthMM = route.segmentLengthsMM[index]
+                // One step per vertical leg: the search may return 1 → 3 → 5 where costs tie with 1 → 5.
+                if kind == .elevator, let last = drafts.indices.last, drafts[last].kind == .elevator {
+                    drafts[last].text = text
+                    drafts[last].occurrences.append(index)
+                    drafts[last].lengthMM += lengthMM
+                } else {
+                    drafts.append(Draft(kind: kind, text: text, occurrences: [index], lengthMM: lengthMM))
+                }
             } else if let turnKind {
                 flushRun()
-                result.append(RouteInstruction(kind: turnKind, text: turnKind.instructionText,
-                                               edgeOccurrences: [index], distanceM: Int(distance(index).rounded()), floorLabel: nil))
+                drafts.append(Draft(kind: turnKind, text: turnKind.instructionText, occurrences: [index],
+                                    lengthMM: route.segmentLengthsMM[index]))
             } else {
                 run.append(index)
             }
         }
         flushRun()
-        result.append(RouteInstruction(kind: .arrive, text: "Arrive at your destination", edgeOccurrences: [], distanceM: 0,
-                                       floorLabel: route.nodeIDs.last.flatMap { floor($0)?.label }))
-        return result
+
+        func landmark(endingAt nodeID: Int) -> Room? {
+            guard let node = nodes[nodeID], let floorID = node.floorID else { return nil }
+            func distance(_ room: Room) -> Double {
+                nodes[room.nodeID].map { hypot($0.x - node.x, $0.y - node.y) } ?? .infinity
+            }
+            return landmarksByFloor[floorID]?.min { (distance($0), $0.number) < (distance($1), $1.number) }
+        }
+        let firstNode = route.nodeIDs.first ?? 0, lastNode = route.nodeIDs.last ?? 0
+        let steps = mergingShortSteps(drafts).map { draft -> RouteInstruction in
+            let end = route.nodeIDs[(draft.occurrences.last ?? -1) + 1]
+            let room = landmark(endingAt: end)
+            let toward = room.map(\.number).flatMap { number -> String? in
+                draft.kind.isTurn ? " toward room \(number)" : draft.kind == .proceed ? " to room \(number)" : nil
+            }
+            return RouteInstruction(kind: draft.kind, text: draft.text + (toward ?? ""), edgeOccurrences: draft.occurrences,
+                                    distanceM: Int((Double(draft.lengthMM) / 5000).rounded()) * 5,
+                                    timeMS: draft.occurrences.reduce(0) { $0 + route.segmentTimesMS[$1] },
+                                    floorLabel: floor(end)?.label, floorID: floor(end)?.floorID, landmark: room)
+        }
+        let rooms = Dictionary(grouping: graph.directory.rooms, by: \.roomID).compactMapValues(\.first)
+        let target = destination ?? graph.directory.rooms.first { $0.nodeID == lastNode && $0.suiteParent == nil }
+        let arrival = target.map { room in
+            "Arrive at room \(room.number)\(room.suiteParent.flatMap { rooms[$0] }.map { ", inside \($0.number)" } ?? "")"
+        } ?? "Arrive at your destination"
+        return [RouteInstruction(kind: .start, text: "Start along the route", edgeOccurrences: [], distanceM: 0, timeMS: 0,
+                                 floorLabel: floor(firstNode)?.label, floorID: floor(firstNode)?.floorID, landmark: nil)]
+            + steps
+            + [RouteInstruction(kind: .arrive, text: arrival, edgeOccurrences: [], distanceM: 0, timeMS: 0,
+                                floorLabel: floor(lastNode)?.label, floorID: floor(lastNode)?.floorID,
+                                landmark: landmark(endingAt: lastNode))]
+    }
+
+    /// 4.8.4: a step under 5 m merges into the next one, which matters with tap-to-advance, where each is a tap. Turns
+    /// stay in the text, because dropping one would misdirect. Announcements never merge away.
+    private static func mergingShortSteps(_ drafts: [Draft]) -> [Draft] {
+        var merged: [Draft] = []
+        var pending: Draft?
+        for (position, draft) in drafts.enumerated() {
+            var next = draft
+            if let short = pending {
+                let rest = next.text.prefix(1).lowercased() + next.text.dropFirst()
+                next.text = short.kind == .proceed ? (next.kind.isTurn ? "In a few steps, \(rest)" : next.text) : "\(short.text), then \(rest)"
+                next.occurrences = short.occurrences + next.occurrences
+                next.lengthMM += short.lengthMM
+                pending = nil
+            }
+            let mergeable = next.kind == .proceed || next.kind.isTurn
+            if mergeable, next.lengthMM < 5000, position < drafts.count - 1 {
+                pending = next
+            } else if next.kind == .proceed, next.lengthMM < 5000, let last = merged.indices.last {
+                merged[last].occurrences += next.occurrences
+                merged[last].lengthMM += next.lengthMM
+            } else {
+                merged.append(next)
+            }
+        }
+        return merged
+    }
+
+    private struct Draft {
+        let kind: InstructionKind
+        var text: String
+        var occurrences: [Int]
+        var lengthMM: Int
     }
 }
 

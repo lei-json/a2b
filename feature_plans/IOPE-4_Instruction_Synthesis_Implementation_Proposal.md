@@ -18,6 +18,12 @@ The synthesizer walks `RoutePath.halfEdges` once, in order. It assigns each occu
 
 Distances use the route's stored segment lengths, not whole source-edge lengths. This preserves the right distance when endpoint snapping split a map edge.
 
+## Merging, rounding and landmarks
+
+A run after a turn belongs to that turn, because a step's distance is the walk until the next instruction. A proceed or turn step under 5 m then merges into the next step (4.8.4): a short walk reads “In a few steps, turn right”, and a short turn stays in the text as “Turn right, then turn left”, because dropping a turn would misdirect. Announcements (doors, connectors, stairs, elevators) never merge away. Distances round to 5 m after merging, from the unrounded lengths. `timeMS` stays unrounded and the steps sum to the route's `timeMS`.
+
+The package has no room, hallway or entrance names, so each indoor step carries the nearest public, non-suite room on its floor to where the step ends as `landmark`. Walking steps name it in their text. The arrival step names the destination room, and a suite member's parent.
+
 ## Turn classification
 
 The graph's edge bearings describe the first and last shape segments in stored edge direction. The synthesizer uses the incoming edge's final-segment bearing and outgoing edge's first-segment bearing, reversing each bearing by 180° when the route traverses that edge backward. It classifies the absolute signed change only when at least three public incident edges meet at the node after spur and transition edges are excluded:
@@ -35,7 +41,7 @@ Positive bearing changes are right turns and negative changes are left turns. No
 
 For each traversed occurrence, the source and destination node floors determine whether the route enters or leaves a building. Leaving a building produces an exit announcement. Entering names the building and destination floor label. If the source building has a floor at the destination's same numeric level with a different label, the entry text adds “the same level as {building} floor {label}.” The human-readable building name comes from the map directory, with the ID used when no directory name exists.
 
-Connector edges generate one “take connector” step. Connector transition stubs are not separately announced, preventing a single crossing from generating repeated connector instructions. Entrance transition edges are called out, while actual building entry/exit is announced at the building/outdoor boundary. Stair and elevator edges generate direction/floor steps; transition stubs into a vertical feature are not announced as additional stairs or elevators.
+Connector edges generate one “take the connector” step that names the building and floor on the far side in one sentence. Connector transition stubs are not separately announced, preventing a single crossing from generating repeated connector instructions. A door is one step: the entrance transition says “Enter” or “Leave”, and its entrance link is part of the outdoor walk. Stair and elevator edges generate direction and floor steps, and consecutive elevator edges are one ride; transition stubs into a vertical feature are not announced as additional stairs or elevators.
 
 ## Source layout
 
