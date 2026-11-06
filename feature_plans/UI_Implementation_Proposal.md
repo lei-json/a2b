@@ -1,6 +1,6 @@
-# A2B Native UI: Technical Implementation Proposal (Third Draft)
+# A2B Native UI: Technical Implementation Proposal (Fourth Draft)
 
-Nov 6, 2026 · Based on `master` at `07979c2`, which includes PR #17 and PR #18. Updated after two technical reviews. Due in one week, so this draft keeps the app as simple as the video allows.
+Nov 6, 2026 · Based on `master` at `07979c2`, which includes PR #17 and PR #18. Updated after three technical reviews. Due in one week, so this draft keeps the app as simple as the video allows.
 
 ## 1. Summary
 
@@ -51,7 +51,9 @@ The package has compiled for iOS Simulator, but no iOS app has been built on it.
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-**Project location:** the app goes at `app/A2B/`, with `app/RouteFinder` as a local package dependency, on a branch from `master`. It needs `NSLocationWhenInUseUsageDescription`, but no background location mode. Add `xcuserdata` and the app's `DerivedData` to `.gitignore`, keep each person's signing team out of commits, and film with a Release build. The app forces light mode, since dark mode is cut.
+**Project location:** the app goes at `app/A2B/`, with `app/RouteFinder` as a local package dependency, on a branch from `master`. It needs `NSLocationWhenInUseUsageDescription`, but no background location mode. Add `xcuserdata` and the app's `DerivedData` to `.gitignore`, and film with a Release build. The app forces light mode, since dark mode is cut.
+
+**Signing:** the project includes `Signing.xcconfig` with `#include?`, so a missing file doesn't break the build. That file is gitignored and holds `DEVELOPMENT_TEAM` and `PRODUCT_BUNDLE_IDENTIFIER`, because free Apple IDs may not be able to share one bundle ID. A tracked `Signing.example.xcconfig` shows the format.
 
 **`TripModel`:** `NavigationSession` is a struct with mutating methods, so the model holds one copy and every action goes through it:
 
@@ -59,6 +61,8 @@ The package has compiled for iOS Simulator, but no iOS app has been built on it.
 intent:  session.mutatingCall(...)   → result or message → UI updates
 stream:  for await fix in source     → latest fix, then session.receive(fix)
 ```
+
+**Keeping the leg in step:** after every session change, if `session.leg` and `currentRouteLeg.mode` disagree, `TripModel` calls `advanceLeg(to: currentRouteLeg.mode)`. They can disagree when a route's first step is a door: blocking a hallway from "Turn right, then enter GG Brown" gives a route starting at "Enter GG Brown Laboratory" with `session.leg` still outdoor, so the screen shows tap mode, `advanceStep()` throws, and GPS can't move the step either. This fix cleared all four hallways in testing, and each trip then tapped through to the final step.
 
 Every trip uses `Positioning(outdoor: true, indoor: false)`, which gives GPS outdoors and taps indoors. Presets are listed explicitly as Fastest, Balanced and Stay Indoors, not read from `Preset.allCases`, which also holds Avoid Bus. Fastest is preselected.
 
@@ -106,16 +110,20 @@ destination, session nil        → Route, with a message and "Change start"
 | **Navigate** | Current step, steps left, time left, map, steps list, "Something wrong?", End trip | `advanceStep`, `advanceLeg`, `arrive`, `cancel`; `remainingInstructions` for the steps list |
 | **Arrival** | Destination, Finish, "Not here? Continue directions" | `finishArrival`, `undoArrival` |
 
+**Panels and sheets:** Home, Route and Navigate use a custom bottom panel over the map, because the attribution and camera need to know its height and an overlay can't sit on top of a native `.sheet`. Native `.sheet` is only for pickers and lists: search, start picker, Preferences, "Something wrong?", "Path blocked" and "I'm somewhere else". The steps list expands inside the step banner, as the board shows.
+
 **Search and start picking:**
 
 - **Filtering:** results show public rooms and GG Brown Laboratory. `suggestions` also returns Dow and all 14 private rooms, and a Dow building destination fails because Dow has no exterior doors.
 - **Submit:** pressing return picks the result if exactly one is visible, and otherwise leaves the list up. The app doesn't call `resolve(text:)`, because it bypasses this filter: "1156" would route to a private room.
-- **Start picker:** "Change start" and "Choose a room" open the same search as a sheet, with the same filter, and "Current location" as the first row. A start from an entrance is cut.
+- **Start picker:** "Change start" and "Choose a room" open the same search as a sheet, with the same filter, and "Current location" as the first row. A start from an entrance is cut. Under `--start`, "Current location" means the fixed start point.
+- **Changing the destination:** the Destination row on Route reopens the search.
 - **Destination name:** a room shows as "Room 2114". A building comes back with no room, so `TripModel` keeps the name from the suggestion.
 
 **Planning and replanning:**
 
-- **When it runs:** a user change to the preset, wheelchair toggle, start or destination bumps a request ID, and `.task(id:)` calls `planTrip`. Reverting after a failure doesn't bump it, so a rollback can't start a new plan.
+- **When it runs:** a user change to the preset, wheelchair toggle, start or destination bumps a request ID, and `.task(id:)` calls `planTrip`. So does the first GPS start, for someone who picked a room before GPS resolved. Until then Route shows "Finding your location" with "Choose a start". Reverting after a failure doesn't bump the ID, so a rollback can't start a new plan.
+- **A GPS start stays fixed:** once resolved, it doesn't follow the user until they choose "Current location" again, so the routes on screen don't change while someone reads them.
 - **Late results:** the task checks `!Task.isCancelled` before writing, because a cancelled plan still returns a baseline-only result. Go is disabled while a plan runs, and a result is written only while the session is `.planned`.
 - **A failed replan:** whichever input changed goes back to its old value, the previous session stays, and the sheet shows `PlanFailure.message` until the user's next change. With no previous session, Route shows the message and "Change start".
 - **Building doors:** a building destination is resolved again whenever the start or wheelchair setting changes, passing the constraints, because the right door depends on both.
@@ -125,7 +133,7 @@ destination, session nil        → Route, with a message and "Change start"
 
 **On the Route sheet:**
 
-- **Not wheelchair accessible:** an option that uses any edge with `stepFree` false says so, as usability slide 14 asks. The app reads this from `path.halfEdges` and `graph.edges`.
+- **Not wheelchair accessible:** an option that uses any edge with `stepFree` false says so. The usability deck's slide 14 asks to "explicitly indicate when a route is not wheelchair accessible". The deck isn't on `master`, so that wording is quoted here. The app reads this from `path.halfEdges` and `graph.edges`.
 - **Avoid stairs:** this is a chip held in the view only, and it never reaches `Preference`. Sending it would turn one Fastest option into three. It stays unselected on camera.
 - **Typed preferences:** the "In your own words" box stays in Figma, since it's an MVP feature with no backend yet. Removing it leaves the sheet with Wheelchair accessible and Avoid stairs.
 
@@ -149,13 +157,13 @@ destination, session nil        → Route, with a message and "Change start"
 | **"I've arrived"** | Always shown on a route that ends outdoors | The only button on the final step, because `advanceStep` throws there |
 | **Map marker** | Live dot with accuracy ring | Last completed step, no live dot |
 
-**"Waiting for GPS"** shows on an outdoor leg when the session is still `.started`, or when the last fix is over 10 s old. Otherwise a poor signal looks like a frozen app: at 25 m accuracy, a whole walk stays on step 0.
+**"Waiting for GPS"** shows on an outdoor leg when the session is still `.started`, or when the last fix is over 10 s old. A `TimelineView` refreshes it once a second, because no new fix arrives to trigger an update. Otherwise a poor signal looks like a frozen app: at 25 m accuracy, a whole walk stays on step 0.
 
 **Building trips:** on the East → GG Brown trip, GPS stops advancing at step 7 of 9, and with 4 s gaps between fixes the walk never arrives. "I've arrived" is therefore always available on these trips. `arrive(by:)` accepts it, and NAV-6 requires it. These trips have no indoor leg, so "I'm inside" doesn't appear. Showing it would switch GPS off with no way back.
 
-**Steps left:** the card shows "9 steps left". The "I'm near" label repeats on some adjacent steps, including the first indoor tap, so a tap could look as if it failed. The step text and this count still change. A count of steps left also reads naturally after a reroute, where "Step 14 of 20" would jump to "Step 2 of 9".
+**Steps left:** the card shows "9 steps left", counting steps after the current one, including arrive, which is `remainingInstructions.count - 1`. At zero it shows "last step". The "I'm near" label repeats on some adjacent steps, including the first indoor tap, so a tap could look as if it failed. The step text and this count still change. A count of steps left also reads naturally after a reroute, where "Step 14 of 20" would jump to "Step 2 of 9".
 
-**Steps list:** a sheet opened from the step card shows the remaining steps. It's read-only, and it comes from a usability finding: only 2 of 4 participants completed Task 12, viewing the remaining directions.
+**Steps list:** tapping the step banner expands it to show the remaining steps. It's read-only, and it comes from a usability finding: only 2 of 4 participants completed Task 12, viewing the remaining directions.
 
 **End trip:** it asks "End this trip?" before calling `cancel()`, with "Keep navigating" as the way back.
 
@@ -195,7 +203,7 @@ There's one SwiftUI `Canvas` for both outdoors and indoors, with no MapKit. All 
 
 ## 6. Location
 
-`TripModel` owns one location loop for the life of the app, because Home needs GPS before Go, and an undo needs it after arrival to re-arm outdoor arrival. An `AsyncStream` splits its elements between consumers, so there's exactly one loop, and everything reads from it:
+`TripModel` owns one location loop for the life of the app, because Home needs GPS before Go, and an undo needs it after arrival to re-arm outdoor arrival. NAV-1 says GPS starts at Go, so this is a deliberate difference for the demo. The session itself still ignores positions until Go. An `AsyncStream` splits its elements between consumers, so there's exactly one loop, and everything reads from it:
 
 ```
 no launch argument          → LocationFeed.live(), from launch
@@ -214,8 +222,8 @@ The 10 s age check sits in the loop, so it covers Navigate as well as Home. With
 
 - **Live video:** the main video is planned as live GPS, with replay as its fallback. Launch arguments are lost on a home-screen relaunch, which returns the app to live GPS, so replay clips must be started from Xcode.
 - **Replay:** with no walk file, `simulatedWalk` follows the active route, and a reroute restarts it on the new route. It doesn't restart after an undo. A recorded walk only matches its original route, so a reroute switches to `simulatedWalk`.
-- **Recording:** a logger in the loop appends each fix to a file in the app's Documents folder, so a crash doesn't lose the walk. One real campus walk recorded early gives replay real GPS noise. In my simulation, 8 m of noise made steps appear up to 26 m early or occasionally skip.
-- **Live GPS testing:** an Xcode GPX route runs `live()` without walking. It's also worth walking up to a door and stopping on day 1, because the SDK header says live updates may pause until the user next moves, while NAV-6 needs a fix at least every 2 s. If they pause, "I've arrived" still works.
+- **Recording:** `--log-walk` makes the loop append each `LocationFix` as one JSON line to `Documents/walk-<time>.jsonl`, so a crash doesn't lose the walk. Xcode's Devices window downloads the app's container to get the file off the phone. `--walk name` reads `Documents/name.jsonl`. One real campus walk recorded early gives replay real GPS noise. In my simulation, 8 m of noise made steps appear up to 26 m early or occasionally skip.
+- **Live GPS testing:** an Xcode GPX route runs `live()` without walking. The package has no metres-to-latitude conversion, so a one-off script outside the app makes the GPX, using `pyproj` from the `tools/convert` environment. It's also worth walking up to a door and stopping on day 1, because the SDK header says live updates may pause until the user next moves, while NAV-6 needs a fix at least every 2 s. If they pause, "I've arrived" still works.
 
 **Getting a start from GPS on Home:** a 10 s timer starts once the permission prompt has been answered, and it stops when a start is chosen.
 
@@ -226,7 +234,7 @@ The 10 s age check sits in the loop, so it covers Navigate as well as Home. With
 | `.selectRoom` | "Choose a room", with the room list |
 | Any other `.unresolved` | Shows its `message` and "Choose a room" |
 | No usable fix after 10 s | "Choose a room", because `LocationFeed.live()` stays silent on no signal |
-| Permission denied or approximate location | "Choose a room" at once, read from the authorization status, because neither produces a usable fix |
+| Permission denied or approximate location | "Choose a room" at once, read from `CLLocationManager`'s `authorizationStatus` and `accuracyAuthorization`, because `LocationFeed.live()` hides both and neither produces a usable fix |
 
 **On a live take:** the app sets `isIdleTimerDisabled` during a trip, because the outdoor part has no taps and the phone would otherwise lock and stop GPS. If the app is backgrounded, fixes stop, the session stays as it is, and guidance carries on when it returns.
 
@@ -254,12 +262,15 @@ The list leaves out steps with no edges, such as start and arrive, because repor
 
 The Figma "Detour found / Use this route" preview goes away, because reroutes now switch immediately with a notice.
 
-**Notices and messages:** a reroute notice appears on every switch, lasts 5 s, and is replaced by any newer one. Other messages stay until the next tap. `.keptRoute(.noKnownOrigin)` and `.keptRoute(.unresolvedEndpoint)` ask the user to choose a location, so their banner has a "Choose location" button that opens "I'm somewhere else".
+**Notices and messages:** a reroute notice appears on every switch, lasts 5 s, and is replaced by any newer one. Other messages stay until the next tap.
+
+- **Choosing a location:** `.keptRoute(.noRoute)`, `.keptRoute(.noKnownOrigin)` and `.keptRoute(.unresolvedEndpoint)` have a "Choose location" button on their banner that opens "I'm somewhere else". IOPE-A3 says no route at all asks the user where they are.
+- **Already at the destination:** `.atDestination` keeps the route and shows its message with an "I've arrived" button. IOPE-A3 keeps the old route and still requires NAV-6, so it doesn't jump to Arrival.
 
 **"I'm somewhere else":** it has two sections.
 
 - **Rooms:** `routeLandmarks` without the destination, because picking the destination returns `.atDestination`. The chosen room goes through `resolve(roomID:)` and then `rerouteFromHere`.
-- **Doors ("Different door"):** the four GGBL doors, named as `suggestions` names them, such as "GG Brown Laboratory entrance near room 1596". The chosen door goes through `rerouteFromDoor`, using the entrance node's `refID`, and all four switched routes in testing. The IDs are never shown.
+- **Doors ("Different door"):** the four GGBL doors, named as `suggestions` names them, such as "GG Brown Laboratory entrance near room 1596". The chosen door goes through `rerouteFromDoor`, using the entrance node's `refID`, and all four switched routes on the main trip. The IDs are never shown. This section is hidden on building trips, where every door returns "You're already at your destination".
 
 **"Reroute from here":** on an outdoor leg, it checks that the latest fix is accurate and fresh, then passes it through `resolve(reroutePoint:)` and `rerouteFromHere`. This is the only outdoor recovery on a live take, because outdoor steps only move forward and off-route detection is out of scope.
 
@@ -281,7 +292,7 @@ The Figma "Detour found / Use this route" preview goes away, because reroutes no
 | Main trip | (276335, 4685821) → DOW-2114 | The full trip, navigated on **Fastest**: 3:43, with 1:48 outside | Live, with replay as fallback |
 | Wheelchair | (276183, 4685858) → DOW-2114 | 1:27 becomes 1:56 | Replay, Route screen only |
 | Stay Indoors | (276212, 4685980) → GGBL-1010 | Top pick changes from 7:19 with 5:09 outside to 8:04 with 4:25 outside | Replay, Route screen only |
-| Outdoor arrival | (276183, 4685848) → GG Brown Laboratory | A 0:38 walk ending in automatic arrival at the door, then undo | Replay at normal speed |
+| Outdoor arrival | (276183, 4685848) → GG Brown Laboratory | A 0:39 walk ending in automatic arrival at the door, then undo | Replay at normal speed |
 
 **Why this main start:** the first draft's east start sits at the map's edge, takes 7:17, and 19 of 81 nearby points fail when GPS drifts. This start has 3 of 81 fail, and all the points that resolve keep the 1540 step. In exchange, Balanced shows two options there, and wheelchair fails, which already has its own clip. It hasn't been checked on site.
 
@@ -328,7 +339,7 @@ None are planned. `graph.edges` and `edge.shape` are already public, and the res
 | 3–4 | Navigate in both modes, steps list, End trip confirmation, Arrival and undo | A trip finishes using the recorded walk and taps, and returns to Home |
 | 4–5 | Something wrong?, messages, reroute notice, blocked edges | The hallways used in the video behave as listed |
 | 5 | Full live trip on campus | Live GPS advances steps and reaches the door |
-| 6 | Light polish to match Figma, on-site rehearsal | Video script runs with no bugs |
+| 6 | Light polish against section 14, on-site rehearsal | Video script runs with no bugs |
 | 7 | Buffer | App is ready for the team to film |
 
 The two day 2–3 items can run in parallel once day 1 lands, since the canvas only needs the route and step index. Day 1 must also confirm that the filming phone runs iOS 26, which the package requires.
@@ -337,7 +348,7 @@ The two day 2–3 items can run in parallel once day 1 lands, since the canvas o
 
 ## 11. Testing
 
-The backend keeps its 263 tests. The app gets one test: a headless run of the main trip's video script through `TripModel`, using `simulatedWalk`, run on the simulator. The script itself is also run by hand after each day's work, and on a phone from day 5. `route.yml` only watches backend paths, so CI won't cover app changes.
+The backend keeps its 263 tests. The app gets one test: a headless run of the main trip's video script through `TripModel`, using `simulatedWalk`, in a unit test target hosted by the app and run on the simulator. The script itself is also run by hand after each day's work, and on a phone from day 5. `route.yml` only watches backend paths, so CI won't cover app changes.
 
 ## 12. Filming notes
 
@@ -359,8 +370,30 @@ The backend keeps its 263 tests. The app gets one test: a headless run of the ma
 | App killed mid-trip loses the trip, since NAV-2 is deferred | Acceptable for a controlled recording |
 | Weather or building hours on filming day | Keep replay ready |
 
+## 14. Visual design
+
+**Source of truth:** the [A2B UX Flow Diagram](https://www.figma.com/design/dL3q8eDGYOGudtxtPdOehU) board in Figma, which has every screen by ID, such as S3 and S4a. The older Figma Make prototype is superseded: it still has the detour preview and fictional rooms. Where the board and this proposal differ on behavior, this proposal wins. Bus and indoor-position screens aren't built in the app.
+
+These values come from the prototype's stylesheet, which the board uses, so the app doesn't need Figma open:
+
+| Token | Value |
+|---|---|
+| Font | SF Pro (the system font) |
+| Blue, soft blue | `#0877EF`, `#EAF4FF` |
+| Step banner green, success green | `#15995E`, `#16A066` |
+| Text, muted text | `#18212F`, `#667085` |
+| Lines, control surface | `#E5E8EC`, `#F3F5F7` |
+| Warning, danger | `#8A5A00`, `#C9342F` |
+| Map background, path, path edge | `#EDF0EB`, `#FFFFFF`, `#D5DBD7` |
+| Screen margin | 18 pt |
+| Radius: panel, button, option | 26, 14, 12 pt |
+| Step banner | 10 pt from the sides, 18 pt radius, 17 pt bold step text |
+| Route time, time left | 40 pt bold, 30 pt bold |
+| Main button height | 51 pt on Route, 47 pt on Navigate |
+
 ## Decided
 
+- **Design source:** the Figma board, with the values in section 14 copied here.
 - **"Next:" line:** outdoor steps show "Next: Turn left". There's no distance to the turn, and noisy GPS can still rush or skip a step.
 - **Main video:** planned as live GPS, with replay as the fallback. The team films it together after the app is ready, and the video can be finished later than the app.
 - **Main start:** (276335, 4685821), replacing the east start.
