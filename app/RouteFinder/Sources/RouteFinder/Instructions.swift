@@ -146,11 +146,7 @@ public enum InstructionSynthesizer {
         flushRun()
 
         func landmark(endingAt nodeID: Int) -> Room? {
-            guard let node = nodes[nodeID], let floorID = node.floorID else { return nil }
-            func distance(_ room: Room) -> Double {
-                nodes[room.nodeID].map { hypot($0.x - node.x, $0.y - node.y) } ?? .infinity
-            }
-            return landmarksByFloor[floorID]?.min { (distance($0), $0.number) < (distance($1), $1.number) }
+            nodes[nodeID].flatMap { node in node.floorID.flatMap { landmarksByFloor[$0] }.flatMap { nearestRoom(to: node, among: $0, nodes: nodes) } }
         }
         let firstNode = route.nodeIDs.first ?? 0, lastNode = route.nodeIDs.last ?? 0
         let steps = mergingShortSteps(drafts).map { draft -> RouteInstruction in
@@ -210,6 +206,12 @@ public enum InstructionSynthesizer {
         var occurrences: [Int]
         var lengthMM: Int
     }
+}
+
+/// The package has no names, so a nearby room number is how a place gets told apart.
+func nearestRoom(to node: Node, among rooms: [Room], nodes: [Int: Node]) -> Room? {
+    func distance(_ room: Room) -> Double { nodes[room.nodeID].map { hypot($0.x - node.x, $0.y - node.y) } ?? .infinity }
+    return rooms.min { (distance($0), $0.number) < (distance($1), $1.number) }
 }
 
 private extension InstructionKind {
