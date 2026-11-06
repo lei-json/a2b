@@ -52,6 +52,7 @@ stateDiagram-v2
     paused --> deviated: resumed
     paused --> ended: cancelled
     paused --> arrived: userArrived
+    arrived --> started: arrivalUndone
     arrived --> ended: arrivalScreenDismissed
 ```
 
@@ -65,7 +66,7 @@ The legal transition set is enforced centrally by `move(to:trigger:)`. The opera
 | `deviated` | Per active leg | The positioned user is reported off route. Returning to the route returns to tracking; an automatic reroute is valid only here. A leg change, arrival and cancellation all work from here, so it can't get stuck. |
 | `rerouting` | Off | Logged only: the search runs inside one synchronous call, so nothing outside can observe this state. A new route is installed and appended to route history; any other outcome keeps the current route and sets the hold. |
 | `paused` | Off | The previous active state is retained and restored on resume. |
-| `arrived` | Off | An accepted arrival signal has fired. Dismissing the arrival screen ends the session. |
+| `arrived` | Off | An accepted arrival signal has fired. Dismissing the arrival screen ends the session; `undoArrival` returns to the final step and records nothing. |
 | `ended` | Off | Terminal state. |
 
 ## State and event records

@@ -84,6 +84,17 @@ public struct NavigationSession: Sendable {
     /// `Outcome` isn't an `Error`, so `plan` wraps whatever `baselineRoute` answered.
     public struct PlanFailure: Error, Equatable {
         public let outcome: Outcome
+
+        public var message: String {
+            switch outcome {
+            case .noRouteUnderConstraints: "No route from here fits your accessibility settings."
+            case .privateAccessOnly: "That place can only be reached through private areas."
+            case .blockedByExclusions: "Every way there passes something reported blocked."
+            case .unresolvedEndpoint: "We couldn't find that place on the map."
+            case .samePlace, .destinationReached: "You're already there."
+            case .noRoute, .path: "No route found between these places."
+            }
+        }
     }
 
     public enum RerouteFailure: Sendable, Hashable {

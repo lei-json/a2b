@@ -164,6 +164,16 @@ private func session(to room: String, positioning: NavigationSession.Positioning
     #expect(Set(results.map(\.message)).count == results.count)
 }
 
+@Test func theWheelchairOptionExplainsATripItCantRoute() throws {
+    let (graph, search) = try loadFinder("A2B_PACKAGE")
+    let target = try #require(graph.directory.rooms.first { $0.roomID == "DOW-2114" })
+    let destination = ResolvedEndpoint(type: .indoorRoom, endpoint: Endpoint(node: target.nodeID), room: target)
+    let result = NavigationSession.plan(origin: eastOfGGBL, destination: destination, constraints: Constraints(stepFree: true),
+                                        positioning: manual, search: search, now: now)
+    guard case .failure(let failure) = result else { Issue.record("expected no step-free route"); return }
+    #expect(failure.message == "No route from here fits your accessibility settings.")
+}
+
 @Test func aBlockedStepNamesItsEdges() throws {
     let (trip, _, _) = try session(to: "DOW-2114")
     let route = trip.activeRoute
