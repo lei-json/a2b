@@ -1,0 +1,350 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A2B000000000000000000101 /* MapStore in Frameworks */ = {isa = PBXBuildFile; productRef = A2B000000000000000000301 /* MapStore */; };
+		A2B000000000000000000102 /* RouteFinder in Frameworks */ = {isa = PBXBuildFile; productRef = A2B000000000000000000302 /* RouteFinder */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A2B000000000000000000401 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A2B000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A2B000000000000000000011;
+			remoteInfo = A2B;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		A2B000000000000000000201 /* A2B.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = A2B.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A2B000000000000000000202 /* A2BTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = A2BTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A2B000000000000000000203 /* A2B.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = A2B.xcconfig; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		A2B000000000000000000501 /* A2B */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = A2B;
+			sourceTree = "<group>";
+		};
+		A2B000000000000000000502 /* A2BTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = A2BTests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A2B000000000000000000601 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A2B000000000000000000101 /* MapStore in Frameworks */,
+				A2B000000000000000000102 /* RouteFinder in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A2B000000000000000000602 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A2B000000000000000000701 = {
+			isa = PBXGroup;
+			children = (
+				A2B000000000000000000203 /* A2B.xcconfig */,
+				A2B000000000000000000501 /* A2B */,
+				A2B000000000000000000502 /* A2BTests */,
+				A2B000000000000000000702 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A2B000000000000000000702 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A2B000000000000000000201 /* A2B.app */,
+				A2B000000000000000000202 /* A2BTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A2B000000000000000000011 /* A2B */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A2B000000000000000000802 /* Build configuration list for PBXNativeTarget "A2B" */;
+			buildPhases = (
+				A2B000000000000000000901 /* Sources */,
+				A2B000000000000000000601 /* Frameworks */,
+				A2B000000000000000000903 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A2B000000000000000000501 /* A2B */,
+			);
+			name = A2B;
+			packageProductDependencies = (
+				A2B000000000000000000301 /* MapStore */,
+				A2B000000000000000000302 /* RouteFinder */,
+			);
+			productName = A2B;
+			productReference = A2B000000000000000000201 /* A2B.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A2B000000000000000000012 /* A2BTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A2B000000000000000000803 /* Build configuration list for PBXNativeTarget "A2BTests" */;
+			buildPhases = (
+				A2B000000000000000000902 /* Sources */,
+				A2B000000000000000000602 /* Frameworks */,
+				A2B000000000000000000904 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A2B000000000000000000402 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				A2B000000000000000000502 /* A2BTests */,
+			);
+			name = A2BTests;
+			productName = A2BTests;
+			productReference = A2B000000000000000000202 /* A2BTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A2B000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2650;
+				LastUpgradeCheck = 2650;
+				TargetAttributes = {
+					A2B000000000000000000011 = {
+						CreatedOnToolsVersion = 26.5;
+					};
+					A2B000000000000000000012 = {
+						CreatedOnToolsVersion = 26.5;
+						TestTargetID = A2B000000000000000000011;
+					};
+				};
+			};
+			buildConfigurationList = A2B000000000000000000801 /* Build configuration list for PBXProject "A2B" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A2B000000000000000000701;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A2B000000000000000000310 /* XCLocalSwiftPackageReference "../RouteFinder" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A2B000000000000000000702 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A2B000000000000000000011 /* A2B */,
+				A2B000000000000000000012 /* A2BTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A2B000000000000000000903 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A2B000000000000000000904 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A2B000000000000000000901 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A2B000000000000000000902 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A2B000000000000000000402 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A2B000000000000000000011 /* A2B */;
+			targetProxy = A2B000000000000000000401 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		A2B000000000000000000A01 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A2B000000000000000000203 /* A2B.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A2B000000000000000000A02 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A2B000000000000000000203 /* A2B.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A2B000000000000000000A03 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = A2B;
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "A2B uses your location to find where a trip starts and to move outdoor directions along as you walk.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Light;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+			};
+			name = Debug;
+		};
+		A2B000000000000000000A04 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = A2B;
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "A2B uses your location to find where a trip starts and to move outdoor directions along as you walk.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Light;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+			};
+			name = Release;
+		};
+		A2B000000000000000000A05 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(inherited).tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/A2B.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/A2B";
+			};
+			name = Debug;
+		};
+		A2B000000000000000000A06 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(inherited).tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/A2B.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/A2B";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A2B000000000000000000801 /* Build configuration list for PBXProject "A2B" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A2B000000000000000000A01 /* Debug */,
+				A2B000000000000000000A02 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A2B000000000000000000802 /* Build configuration list for PBXNativeTarget "A2B" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A2B000000000000000000A03 /* Debug */,
+				A2B000000000000000000A04 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A2B000000000000000000803 /* Build configuration list for PBXNativeTarget "A2BTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A2B000000000000000000A05 /* Debug */,
+				A2B000000000000000000A06 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A2B000000000000000000310 /* XCLocalSwiftPackageReference "../RouteFinder" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../RouteFinder;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A2B000000000000000000301 /* MapStore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MapStore;
+		};
+		A2B000000000000000000302 /* RouteFinder */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RouteFinder;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = A2B000000000000000000001 /* Project object */;
+}
