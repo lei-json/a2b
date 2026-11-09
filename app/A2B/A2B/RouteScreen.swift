@@ -21,8 +21,7 @@ struct RouteScreen: View {
             if let text = model.planMessage ?? model.message?.text { MessageBanner(text: text) }
             // With no session the first plan failed or has no start, so the way out has to be on screen.
             if model.session == nil, !(model.isPlanning && model.inputs.start != nil) { startPrompt }
-            Button("Preferences") { showsPreferences = true }
-                .font(.footnote.weight(.semibold))
+            preferencesButton
             Button("Go") { model.go() }
                 .buttonStyle(PanelButtonStyle(height: Layout.routeButtonHeight))
                 .disabled(!model.canGo)
@@ -33,6 +32,26 @@ struct RouteScreen: View {
                              avoidsStairs: $avoidsStairs)
                 .presentationDetents([.medium])
         }
+    }
+
+    /// Filled, outlined and with a chevron, because plain text here read as a label. It names the active setting, so a
+    /// changed route has a visible cause.
+    private var preferencesButton: some View {
+        Button { showsPreferences = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "slider.horizontal.3")
+                Text(model.inputs.wheelchair ? "Preferences · Wheelchair accessible" : "Preferences")
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.brand)
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .background(.softBrand, in: .rect(cornerRadius: Layout.buttonRadius))
+            .overlay { RoundedRectangle(cornerRadius: Layout.buttonRadius).stroke(Color.brand.opacity(0.35), lineWidth: 1) }
+        }
+        .buttonStyle(.plain)
     }
 
     private var places: some View {
