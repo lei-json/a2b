@@ -1,21 +1,30 @@
 # A2B UI Demo Script
 
-Nov 9, 2026 · Replaces `UI_Video_Script.md` as the plan for the recorded demo. That file's setup and argument notes still apply.
+Nov 9, 2026 · The plan for the recorded demo. It follows section 8 of `UI_Implementation_Proposal.md`.
 
 The video shows every feature in the story map (`A2B_User_Experience_Stages.md`), either directly or through the UI that depends on it. It has two parts:
 
 - **The app** (about 4:15): the skeletal product, plus the MVP pieces already built: step-free routing, thin GPS, tap-to-advance indoors and trip exclusions.
 - **The Figma prototype** (about 2:30): every remaining MVP and Stretch screen, clicked through on the `Prototype` page of the [A2B UX Flow Diagram](https://www.figma.com/design/dL3q8eDGYOGudtxtPdOehU/A2B-UX-Flow-Diagram?node-id=33-2).
 
-The limit is 7 minutes. The times below come from the app on the simulator. The route hasn't been walked on campus, so don't quote exact times on a live take.
+The limit is 7 minutes. The times below come from the app on the simulator. The route hasn't been walked on campus, so don't quote exact times on a live take: nearby starts range from 3:13 to 4:40. Settle where to stand at the rehearsal.
 
 ## Before filming
 
 **App:**
-- Use a Release build, with location granted before filming.
-- Rebuild it the day before if it's signed with a free Apple ID.
-- Launch arguments live in the scheme's Run > Arguments. A home-screen relaunch loses them.
+- Open `app/A2B/A2B.xcodeproj`. The Run action already uses Release.
+- Copy `Signing.example.xcconfig` to `Signing.xcconfig` and fill it in. A free Apple ID's build expires after 7 days, so rebuild just before filming.
+- Grant location before filming, so the prompt stays off camera.
 - The main trip is live GPS, with `--start 276335,4685821` as the fallback.
+- Launch arguments are in the scheme's Run > Arguments, unticked. A home-screen relaunch loses them and returns to live GPS, so start replay clips from Xcode.
+
+| Argument | Effect |
+|---|---|
+| `--start x,y` | Fixed start, with replay from Go. **Outdoors** on the start screen means this point |
+| `--walk name` | Replays `Documents/name.jsonl` instead of a simulated walk |
+| `--log-walk` | Appends every fix to `Documents/walk-<time>.jsonl`. Get it from Xcode's Devices window |
+
+To test live GPS without walking, use Debug > Simulate Location > Add GPX File and pick `app/A2B/MainTrip.gpx`. To make another from a recorded walk, run `tools/gpx/walk_to_gpx.py` in the `tools/convert` environment.
 
 **Prototype:**
 - Open the `Prototype` page, set the device to an iPhone in the Prototype panel, and press **Present**.
