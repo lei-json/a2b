@@ -20,6 +20,9 @@ extension ShapeStyle where Self == Color {
     static var mapBackground: Color { Color(hex: 0xEDF0EB) }
     static var mapPath: Color { Color(hex: 0xFFFFFF) }
     static var mapPathEdge: Color { Color(hex: 0xD5DBD7) }
+    /// Not on the board: a step darker than the map background, so buildings read as places without competing with the route.
+    static var mapBuilding: Color { Color(hex: 0xDCE1DA) }
+    static var mapBuildingEdge: Color { Color(hex: 0xC4CBC2) }
 }
 
 enum Layout {

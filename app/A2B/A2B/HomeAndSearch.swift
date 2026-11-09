@@ -9,6 +9,8 @@ struct HomeScreen: View {
 
     var body: some View {
         BottomPanel(height: $panelHeight) {
+            Button("Back", systemImage: "chevron.left") { model.chooseStartAgain() }
+                .font(.footnote.weight(.medium))
             Button { search = .destination } label: {
                 HStack {
                     Image(systemName: "magnifyingglass")
@@ -26,7 +28,7 @@ struct HomeScreen: View {
 
     @ViewBuilder private var startRow: some View {
         switch model.startStatus {
-        case .finding:
+        case .finding, .unchosen:
             Text("Finding your location").font(.footnote).foregroundStyle(.muted)
         case .chosen:
             Button { search = .start } label: {
@@ -75,7 +77,7 @@ struct SearchSheet: View {
                 }
             }
             .safeAreaInset(edge: .top) {
-                TextField(mode == .start ? "Choose a room" : "Search rooms or buildings", text: $query)
+                TextField(mode == .destination ? "Search rooms or buildings" : "Choose a room", text: $query)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .submitLabel(.search)
@@ -88,7 +90,7 @@ struct SearchSheet: View {
                     .padding(.horizontal, Layout.screenMargin)
                     .padding(.bottom, 8)
             }
-            .navigationTitle(mode == .start ? "Starting point" : "Where to?")
+            .navigationTitle(mode == .destination ? "Where to?" : "Starting point")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -100,7 +102,7 @@ struct SearchSheet: View {
     private func pick(_ suggestion: SearchSuggestion) {
         switch mode {
         case .destination: model.pickDestination(suggestion)
-        case .start: if case .room(let room) = suggestion { model.pickStart(room) }
+        case .start, .indoorStart: if case .room(let room) = suggestion { model.pickStart(room) }
         }
         dismiss()
     }
@@ -120,6 +122,40 @@ struct SearchSheet: View {
         case .entrance(let label, _):
             Text(label)
         }
+    }
+}
+
+/// Asked before anything else, so nobody relies on GPS indoors by accident: indoors goes straight to picking a room.
+struct StartScreen: View {
+    let model: TripModel
+    @Binding var panelHeight: CGFloat
+    @Binding var search: SearchMode?
+
+    var body: some View {
+        BottomPanel(height: $panelHeight) {
+            Text("Where are you starting?").font(.system(size: 22, weight: .bold))
+            choice("Outdoors", detail: "Find me with GPS", systemImage: "sun.max") { model.useCurrentLocation() }
+            choice("Indoors", detail: "Choose the room I'm in", systemImage: "building.2") { search = .indoorStart }
+        }
+    }
+
+    private func choice(_ title: String, detail: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: systemImage).font(.system(size: 20, weight: .semibold)).foregroundStyle(.brand)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 17, weight: .semibold))
+                    Text(detail).font(.footnote).foregroundStyle(.muted)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.muted)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 64)
+            .background(.controlSurface, in: .rect(cornerRadius: Layout.buttonRadius))
+        }
+        .buttonStyle(.plain)
     }
 }
 

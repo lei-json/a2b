@@ -26,10 +26,12 @@ struct LaunchOptions {
 }
 
 enum Screen {
-    case home, route, navigate, arrival
+    case start, home, route, navigate, arrival
 }
 
 enum StartStatus: Equatable {
+    /// Nothing picked yet. GPS doesn't pick a start on its own, because a fix indoors is unreliable and would look trusted.
+    case unchosen
     case finding
     case chooseRoom(String?)
     case chosen
@@ -70,7 +72,8 @@ struct TripMessage: Equatable {
 }
 
 enum SearchMode: String, Identifiable {
-    case destination, start
+    /// `indoorStart` is the start picker without "Current location", for someone who said they're inside.
+    case destination, start, indoorStart
     var id: String { rawValue }
 }
 
@@ -94,7 +97,7 @@ final class TripModel {
     private(set) var options: [NavigationSession.RankedRoute] = []
     private(set) var session: NavigationSession?
     private(set) var latestFix: LocationFix?
-    private(set) var startStatus = StartStatus.finding
+    private(set) var startStatus = StartStatus.unchosen
     private(set) var notice: String?
     private(set) var message: TripMessage?
     private(set) var planMessage: String?
@@ -103,7 +106,7 @@ final class TripModel {
 
     /// What the current session was planned from, so a failed replan puts back whichever input changed.
     @ObservationIgnored private var plannedInputs: TripInputs?
-    @ObservationIgnored private var awaitsLocationStart = true
+    @ObservationIgnored private var awaitsLocationStart = false
     @ObservationIgnored private var startTimer: Task<Void, Never>?
     @ObservationIgnored private var noticeTimer: Task<Void, Never>?
     /// One loop only: an `AsyncStream` splits its elements between consumers, so everything reads from here.
@@ -133,7 +136,7 @@ final class TripModel {
     /// Derived, so the screen and the trip can't disagree. It depends on a destination rather than a session, because the
     /// first plan can fail and leave no session.
     var screen: Screen {
-        guard inputs.destination != nil else { return .home }
+        guard inputs.destination != nil else { return startStatus == .unchosen ? .start : .home }
         return switch session?.state {
         case nil, .planned: .route
         case .arrived: .arrival
@@ -168,6 +171,7 @@ final class TripModel {
         guard inputs.start == nil else { return nil }
         switch startStatus {
         case .finding, .chosen: return "Finding your location"
+        case .unchosen: return "Choose a starting point"
         case .chooseRoom(let reason):
             if let reason { return reason }
             if case .building = inputs.destination { return UnresolvedReason.startingPointRequired.message }
@@ -187,7 +191,7 @@ final class TripModel {
     /// no exterior doors, and all 14 private rooms. A start from a building would be a start from a door, which is cut,
     /// so the start picker keeps rooms only and lists them all before anything is typed.
     func searchResults(for query: String, mode: SearchMode) -> [SearchSuggestion] {
-        if mode == .start, query.trimmingCharacters(in: .whitespaces).isEmpty {
+        if mode != .destination, query.trimmingCharacters(in: .whitespaces).isEmpty {
             return graph.directory.rooms.filter { !$0.isPrivate }.map(SearchSuggestion.room)
         }
         let visible = resolver.suggestions(for: query, limit: .max).filter { suggestion in
@@ -197,7 +201,7 @@ final class TripModel {
             case .entrance: false
             }
         }
-        return Array(visible.prefix(mode == .start ? 50 : 8))
+        return Array(visible.prefix(mode == .destination ? 8 : 50))
     }
 
     // MARK: Trip inputs
@@ -238,6 +242,13 @@ final class TripModel {
         plannedInputs = nil
         requestPlan()
         if launch.fixedStart == nil { armStartTimer() }
+    }
+
+    /// Back to "Where are you starting?", for someone who tapped indoors or outdoors by mistake.
+    func chooseStartAgain() {
+        stopWaitingForLocationStart()
+        inputs.start = nil
+        startStatus = .unchosen
     }
 
     func setPreset(_ preset: Preset) {
@@ -290,7 +301,7 @@ final class TripModel {
         switch resolution {
         case .resolved(let endpoint): destination = endpoint
         case .alreadyThere: return settlePlan(request, failure: "You're already here")
-        case .unresolved(let reason): return settlePlan(request, failure: reason.message)
+        case .unresolved(let reason): return settlePlan(request, failure: reason.appMessage)
         default: return settlePlan(request, failure: "We couldn't find that place on the map.")
         }
         let planned = await NavigationSession.planTrip(
@@ -324,6 +335,9 @@ final class TripModel {
 
     func go() {
         guard canGo, perform({ try $0.start() }) != nil, let route = session?.activeRoute else { return }
+        // Indoors the start step is the room the user just said they're in, so its "I'm near" would ask them to confirm
+        // it again. Outdoors GPS moves past it on the first good fix.
+        if session?.currentInstruction.kind == .start, !isOutdoors { perform { try $0.advanceStep() } }
         guard launch.fixedStart != nil else { return }
         playWalk(recordedWalk ?? LocationFeed.simulatedWalk(along: route))
     }
@@ -369,7 +383,9 @@ final class TripModel {
         message = nil
         planMessage = nil
         settledRequest = planRequest
-        useCurrentLocation()
+        // The next trip can start somewhere else, so it asks indoors or outdoors again.
+        stopWaitingForLocationStart()
+        startStatus = .unchosen
     }
 
     /// `NavigationSession` is a struct with mutating methods, so every action goes through this one copy. A throw means
@@ -427,7 +443,7 @@ final class TripModel {
         case .selectRoom:
             return true
         case .unresolved(let reason):
-            message = TripMessage(text: reason.message)
+            message = TripMessage(text: reason.appMessage)
         default:
             message = TripMessage(text: Self.failedCall)
         }
@@ -478,13 +494,9 @@ final class TripModel {
     /// outdoor arrival. The session itself still ignores positions until Go.
     func beginLocating() {
         if launch.logsWalk { openWalkLog() }
-        guard launch.fixedStart != nil else {
-            consume(LocationFeed.live())
-            armStartTimer()
-            return
-        }
+        guard launch.fixedStart != nil else { return consume(LocationFeed.live()) }
         if let name = launch.walkName { recordedWalk = Self.readWalk(named: name) }
-        useCurrentLocation()
+        latestFix = fixedStartFix
     }
 
     private var fixedStartFix: LocationFix? {
@@ -528,7 +540,7 @@ final class TripModel {
             // Also covers someone who picked a room before GPS resolved.
             requestPlan()
         case .unresolved(.inaccurateFix): break
-        case .unresolved(let reason): startStatus = .chooseRoom(reason.message)
+        case .unresolved(let reason): startStatus = .chooseRoom(reason.appMessage)
         default: startStatus = .chooseRoom(nil)
         }
     }
@@ -575,6 +587,17 @@ final class TripModel {
     private func logFix(_ fix: LocationFix) {
         guard let walkLog, let line = try? JSONEncoder().encode(fix) else { return }
         try? walkLog.write(contentsOf: line + Data("\n".utf8))
+    }
+}
+
+extension UnresolvedReason {
+    /// The backend's text, except where it offers a spot on the map, which the app has no way to pick.
+    var appMessage: String {
+        switch self {
+        case .noOutdoorPathNearby: "You're too far from a mapped path. Choose a room."
+        case .invalidCoordinates: "We couldn't read that location. Choose a room."
+        default: message
+        }
     }
 }
 

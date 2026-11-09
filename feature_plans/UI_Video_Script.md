@@ -21,7 +21,7 @@ To test live GPS without walking, use Debug > Simulate Location > Add GPX File a
 
 Live GPS, with `--start 276335,4685821` as the fallback.
 
-1. **Home:** tap "Where to?".
+1. **Start screen:** tap **Outdoors**. Under `--start`, this means the fixed start point. Then tap "Where to?" on Home.
 2. **Search:** type "zzz" to show "No matching rooms", then "dow 21", and pick Room 2114.
 3. **Route:** Fastest shows one route (3:43, 1:48 outside).
 4. Tap **Balanced** to show two options, with "about the same time, 1 min less outside".
@@ -31,13 +31,15 @@ Live GPS, with `--start 276335,4685821` as the fallback.
 8. **Something wrong? → Path blocked →** "Turn right toward room 1540". The hallway turns red, and the notice reads "Route updated. +1 min".
 9. Tap through. The connector step reads "the same level as GG Brown Laboratory floor 1".
 10. On "Arrive at room 2114", the **last** step, tap **I've arrived**. Undoing from any earlier step skips the remaining directions.
-11. **Not here? Continue directions**, then **I've arrived** again, then **Finish trip**. The app returns to Home.
+11. **Not here? Continue directions**, then **I've arrived** again, then **Finish trip**. The app returns to the start screen.
 
 On a replay take, tap "I'm inside" within 10 s of the walk ending, because the screen shows "Waiting for GPS" once fixes stop.
 
 **A mistake on camera:** a report can't be undone and lasts for the trip. End the trip and retake.
 
 ## Extra clips, about 20 s each
+
+Each clip starts with **Outdoors** on the start screen.
 
 | Clip | Arguments | Destination | What to show |
 |---|---|---|---|

@@ -11,6 +11,8 @@ struct MapScene {
     }
 
     let floorplans: [Floorplan]
+    /// OSM outlines around the mapped buildings, drawn for reference only.
+    let buildings: [(label: String?, rings: [[MapPoint]])]
     /// `outdoor` and `entrance_link` edges; without the links, the paths wouldn't connect to the doors.
     let outdoorPaths: [[MapPoint]]
     /// Every edge, because a report can block an indoor one.
@@ -22,6 +24,16 @@ struct MapScene {
         floorplans = graph.floors.compactMap { floor in
             guard let url = BundledMap.floorplanURL(floor), let image = UIImage(contentsOfFile: url.path(percentEncoded: false)) else { return nil }
             return Floorplan(image: Image(uiImage: image.preparingForDisplay() ?? image), floor: floor)
+        }
+        struct Outline: Decodable {
+            let label: String?
+            let rings: [[[Double]]]
+        }
+        let outlines = Bundle.main.url(forResource: "Buildings", withExtension: "json")
+            .flatMap { try? Data(contentsOf: $0) }
+            .flatMap { try? JSONDecoder().decode([Outline].self, from: $0) } ?? []
+        buildings = outlines.map { outline in
+            (outline.label, outline.rings.map { ring in ring.compactMap { $0.count == 2 ? MapPoint(x: $0[0], y: $0[1]) : nil } })
         }
         let lines = graph.edges.map { edge in
             (edge, edge.shape.split(separator: ";").compactMap { pair -> MapPoint? in
@@ -53,6 +65,18 @@ struct MapCamera: Equatable {
         let scale = min(max(visible.width, 1) / spanX, max(visible.height, 1) / spanY)
         return MapCamera(x: (minX + maxX) / 2 - (visible.midX - viewport.width / 2) / scale,
                          y: (minY + maxY) / 2 + (visible.midY - viewport.height / 2) / scale, scale: scale)
+    }
+
+    /// Keeps the map metre under the pinch where it is, so the map zooms about the fingers rather than the centre.
+    func zoomed(by factor: Double, at anchor: CGPoint, in viewport: CGSize, within scales: ClosedRange<Double>) -> MapCamera {
+        let next = min(max(scale * factor, scales.lowerBound), scales.upperBound)
+        let dx = anchor.x - viewport.width / 2, dy = anchor.y - viewport.height / 2
+        return MapCamera(x: x + dx / scale - dx / next, y: y - dy / scale + dy / next, scale: next)
+    }
+
+    /// Screen y grows downward and map y upward, so a drag down moves the camera north.
+    func panned(by delta: CGSize) -> MapCamera {
+        MapCamera(x: x - delta.width / scale, y: y + delta.height / scale, scale: scale)
     }
 }
 
@@ -86,6 +110,13 @@ struct MapCanvas: View, Animatable {
             }
 
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.mapBackground))
+            // Under the floorplans, so Dow and GG Brown still show their interiors.
+            var outlines = Path()
+            for building in scene.buildings {
+                for ring in building.rings where ring.count > 2 { outlines.addLines(ring.map(project)); outlines.closeSubpath() }
+            }
+            context.fill(outlines, with: .color(.mapBuilding))
+            context.stroke(outlines, with: .color(.mapBuildingEdge), lineWidth: 1)
             for plan in scene.floorplans {
                 let corner = project(MapPoint(x: plan.floor.imageLeft, y: plan.floor.imageTop))
                 let far = project(MapPoint(x: plan.floor.imageRight, y: plan.floor.imageBottom))
@@ -94,6 +125,14 @@ struct MapCanvas: View, Animatable {
             // Above the floorplans, which are largely opaque, because some outdoor paths cross their bounds.
             stroke(scene.outdoorPaths, .mapPathEdge, 6)
             stroke(scene.outdoorPaths, .mapPath, 4)
+            // Under the route, which must stay readable. Only zoomed out, where they orient someone; zoomed in they would sit on the floorplans' own room labels.
+            if camera.scale < 3 {
+                for building in scene.buildings {
+                    guard let label = building.label, let ring = building.rings.first, !ring.isEmpty else { continue }
+                    let center = MapPoint(x: ring.map(\.x).reduce(0, +) / Double(ring.count), y: ring.map(\.y).reduce(0, +) / Double(ring.count))
+                    context.draw(Text(label).font(.system(size: 10, weight: .semibold)).foregroundStyle(.muted), at: project(center))
+                }
+            }
             stroke(blockedEdges.compactMap { scene.edgeLines[$0] }, .danger, 6)
             if let route {
                 let current = stepIndex ?? -1

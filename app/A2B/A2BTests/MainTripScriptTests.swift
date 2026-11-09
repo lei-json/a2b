@@ -15,6 +15,21 @@ import Testing
     launch.replaySpeed = 100
     let model = try TripModel(launch: launch)
     model.beginLocating()
+    // GPS picks no start until the user says they're outdoors.
+    #expect(model.screen == .start)
+    #expect(model.inputs.start == nil)
+    // The app can't pick a spot on the map, so no message offers one.
+    #expect(UnresolvedReason.noOutdoorPathNearby.appMessage == "You're too far from a mapped path. Choose a room.")
+    #expect(UnresolvedReason.invalidCoordinates.appMessage == "We couldn't read that location. Choose a room.")
+    #expect(UnresolvedReason.inaccurateFix.appMessage == UnresolvedReason.inaccurateFix.message)
+
+    // Back undoes the choice, so a mistaken indoors or outdoors can be changed.
+    model.useCurrentLocation()
+    #expect(model.screen == .home)
+    model.chooseStartAgain()
+    #expect(model.screen == .start)
+    #expect(model.inputs.start == nil)
+    model.useCurrentLocation()
     #expect(model.screen == .home)
     #expect(model.startStatus == .chosen)
 
@@ -85,7 +100,19 @@ import Testing
     #expect(model.session?.isOnFinalStep == true)
     model.arrive()
     model.finishTrip()
-    #expect(model.screen == .home)
+    #expect(model.screen == .start)
     #expect(model.session == nil)
-    #expect(model.inputs.start?.name == "Current location")
+    #expect(model.inputs.start == nil)
+
+    // Indoors the trip opens on the first hallway walk, not on the start room the user just picked.
+    let startRoom = try #require(model.graph.directory.rooms.first { $0.roomID == "GGBL-1332" })
+    model.pickStart(startRoom)
+    #expect(model.screen == .home)
+    model.pickDestination(room)
+    await model.plan()
+    model.go()
+    #expect(model.session?.stepIndex == 1)
+    #expect(model.session?.currentInstruction.kind != .start)
+    #expect(model.session?.currentInstruction.landmark?.number != "1332")
+    #expect(model.session?.lastConfirmedLandmark?.number == "1332")
 }
