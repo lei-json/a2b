@@ -1,16 +1,16 @@
 import Foundation
 
 /// Pure functional calculator mapping preferences to effective weights and filter constraints (§4.8.11).
-public enum WeightCalculator {
+extension EffectiveWeights {
     /// Computes effective weights from a preference record.
     /// - Parameters:
     ///   - preference: The active user preference.
     ///   - transitEnabled: Whether Stretch Goal 1 transit options are enabled in app settings.
     /// - Returns: Fully resolved effective weights and filter flags.
-    public static func compute(
+    public init(
         preference: Preference,
         transitEnabled: Bool = false
-    ) -> EffectiveWeights {
+    ) {
         // Avoid Bus degrades to Balanced if Stretch Goal 1 transit is disabled
         let resolvedPreset: Preset = switch preference.preset {
         case .avoidBus: transitEnabled ? .avoidBus : .balanced
@@ -43,7 +43,7 @@ public enum WeightCalculator {
         // 5. Fastest with no modifiers yields baseline only and suppresses weather alternatives
         let isFastestPure = (preference.preset == .fastest && !preference.hasModifiers)
 
-        return EffectiveWeights(
+        self.init(
             outdoorWeight: effectiveOutdoor,
             floorWeightSeconds: effectiveFloor,
             stairWeightSeconds: baseStair,

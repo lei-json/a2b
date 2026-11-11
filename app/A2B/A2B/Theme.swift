@@ -25,7 +25,7 @@ extension ShapeStyle where Self == Color {
     static var mapBuildingEdge: Color { Color(hex: 0xC4CBC2) }
 }
 
-enum Layout {
+extension CGFloat {
     static let screenMargin: CGFloat = 18
     static let panelRadius: CGFloat = 26
     static let buttonRadius: CGFloat = 14
@@ -35,7 +35,7 @@ enum Layout {
 }
 
 struct PanelButtonStyle: ButtonStyle {
-    var height = Layout.navigateButtonHeight
+    var height = CGFloat.navigateButtonHeight
     var isPrimary = true
     @Environment(\.isEnabled) private var isEnabled
 
@@ -44,7 +44,7 @@ struct PanelButtonStyle: ButtonStyle {
             .font(.system(size: 16, weight: .semibold))
             .frame(maxWidth: .infinity, minHeight: height)
             .foregroundStyle(isPrimary ? Color.white : .ink)
-            .background(isPrimary ? Color.brand : .controlSurface, in: .rect(cornerRadius: Layout.buttonRadius))
+            .background(isPrimary ? Color.brand : .controlSurface, in: .rect(cornerRadius: CGFloat.buttonRadius))
             .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
     }
 }
@@ -57,11 +57,11 @@ struct BottomPanel<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) { content }
-            .padding(Layout.screenMargin)
+            .padding(CGFloat.screenMargin)
             .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             .background {
-                UnevenRoundedRectangle(topLeadingRadius: Layout.panelRadius, topTrailingRadius: Layout.panelRadius)
+                UnevenRoundedRectangle(topLeadingRadius: CGFloat.panelRadius, topTrailingRadius: CGFloat.panelRadius)
                     .fill(.white)
                     .shadow(color: .black.opacity(0.12), radius: 12, y: -2)
                     .ignoresSafeArea(edges: .bottom)
@@ -84,6 +84,6 @@ struct MessageBanner: View {
             }
         }
         .padding(10)
-        .background(.controlSurface, in: .rect(cornerRadius: Layout.optionRadius))
+        .background(.controlSurface, in: .rect(cornerRadius: CGFloat.optionRadius))
     }
 }

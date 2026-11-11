@@ -15,7 +15,7 @@ private func trips(_ graph: MapGraph, _ finder: RouteSearch) throws -> [RoutePat
     let (graph, finder) = try loadFinder("A2B_PACKAGE")
     let east = Endpoint(x: 276498, y: 4685981, maxSnapDistanceM: 20)
     let path = try #require(finder.baselineRoute(from: east, to: Endpoint(node: try graph.node("DOW-2001")), constraints: none).path)
-    let steps = InstructionSynthesizer.instructions(for: path, in: graph)
+    let steps = path.instructions(in: graph)
     let texts = steps.map(\.text)
 
     #expect(texts.contains { $0.hasPrefix("Continue along the path") })
@@ -35,7 +35,7 @@ private func trips(_ graph: MapGraph, _ finder: RouteSearch) throws -> [RoutePat
 @Test func everyStepCoversItsEdgesOnceRoundsAndNamesNoInternalIDs() throws {
     let (graph, finder) = try loadFinder("A2B_PACKAGE")
     for path in try trips(graph, finder) {
-        let steps = InstructionSynthesizer.instructions(for: path, in: graph)
+        let steps = path.instructions(in: graph)
         #expect(steps.first?.kind == .start && steps.last?.kind == .arrive)
         #expect(steps.flatMap(\.edgeOccurrences) == Array(path.halfEdges.indices))
         #expect(steps.reduce(0) { $0 + $1.timeMS } == path.metrics.timeMS)
@@ -56,7 +56,7 @@ private func trips(_ graph: MapGraph, _ finder: RouteSearch) throws -> [RoutePat
     let finder = try RouteSearch.build(graph).get()
     // 2 m east, left for 20 m north, right for 3 m east, left for 20 m north.
     let path = try #require(finder.baselineRoute(from: Endpoint(node: 1), to: Endpoint(node: 5), constraints: none).path)
-    let steps = InstructionSynthesizer.instructions(for: path, in: graph)
+    let steps = path.instructions(in: graph)
     #expect(steps.map(\.text) == ["Start along the route", "In a few steps, turn left", "Turn right, then turn left", "Arrive at your destination"])
     #expect(steps.map(\.distanceM) == [0, 20, 25, 0])
     #expect(steps.flatMap(\.edgeOccurrences) == Array(path.halfEdges.indices))
@@ -69,7 +69,7 @@ private func trips(_ graph: MapGraph, _ finder: RouteSearch) throws -> [RoutePat
     let from = try #require(graph.directory.rooms.first { $0.floorID == suite.floorID && $0.nodeID != suite.nodeID && !$0.isPrivate && $0.suiteParent == nil })
     guard !parent.isPrivate else { return }
     let path = try #require(finder.baselineRoute(from: Endpoint(node: from.nodeID), to: Endpoint(node: suite.nodeID), constraints: none).path)
-    let last = try #require(InstructionSynthesizer.instructions(for: path, in: graph, destination: suite).last)
+    let last = try #require(path.instructions(in: graph, destination: suite).last)
     #expect(last.text == "Arrive at room \(suite.number), inside \(parent.number)")
 }
 

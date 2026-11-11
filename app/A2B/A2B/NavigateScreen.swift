@@ -67,7 +67,7 @@ struct NavigateScreen: View {
         let instruction = session.currentInstruction
         let facts = [instruction.distanceM > 0 ? "\(instruction.distanceM) m" : nil,
                      instruction.floorLabel.map { "Floor \($0)" },
-                     TripFormat.stepsLeft(session.remainingInstructions.count)].compactMap(\.self)
+                     session.remainingInstructions.count.stepsLeftText].compactMap(\.self)
         Text(facts.joined(separator: " · ")).font(.footnote).opacity(0.9)
         if model.isOutdoors {
             if session.remainingInstructions.count > 1 {
@@ -103,11 +103,13 @@ struct NavigateScreen: View {
     private func panel(_ session: NavigationSession) -> some View {
         BottomPanel(height: $panelHeight) {
             HStack(alignment: .firstTextBaseline) {
-                Text(TripFormat.timeLeft(session.remainingTimeMS)).font(.system(size: 30, weight: .bold))
+                Text(session.remainingTimeMS.timeLeftText).font(.system(size: 30, weight: .bold))
                 Text("left").font(.subheadline).foregroundStyle(.muted)
                 Spacer()
             }
-            if let notice = model.notice { MessageBanner(text: notice, color: .brand) }
+            TimelineView(.explicit([model.noticeDeadline])) { timeline in
+                if let notice = model.notice(at: timeline.date) { MessageBanner(text: notice, color: .brand) }
+            }
             if let message = model.message { messageBanner(message) }
             if model.isOutdoors { outdoorButtons } else { indoorButtons(session) }
             HStack {

@@ -1237,7 +1237,7 @@ private func sessionToGGBL() throws -> (session: Session, search: RouteSearch, o
     var session = try plan(search, from: room(try graph.node("GGBL-1640")), to: room(try graph.node("DOW-2029")))
     try session.start()
     let path = session.activeRoute.path
-    let step = try #require(InstructionSynthesizer.instructions(for: path, in: graph).first { step in
+    let step = try #require(path.instructions(in: graph).first { step in
         step.edgeOccurrences.count >= 2 && step.edgeOccurrences.allSatisfy { occurrence in
             (try? graph.edge(path.halfEdges[occurrence].edgeID).kind) == .corridor
         }

@@ -87,7 +87,7 @@ extension RouteSearch {
                    supersedes: UUID? = nil, reason: Route.RerouteReason? = nil, usesExcludedEdges: Bool = false,
                    now: Date) -> Route {
         let firstKind = path.halfEdges.first.flatMap { index.edgeOf[$0.edgeID] }.map { index.edges[$0].kind }
-        let instructions = InstructionSynthesizer.instructions(for: path, in: graph, destination: destination)
+        let instructions = path.instructions(in: graph, destination: destination)
         return Route(routeID: UUID(), tripID: tripID, path: path, role: role, origin: origin, supersedes: supersedes,
                      rerouteReason: reason, costProfile: path.labels.first ?? .standard,
                      firstLegIsOutdoor: firstKind == .outdoor || firstKind == .entranceLink,

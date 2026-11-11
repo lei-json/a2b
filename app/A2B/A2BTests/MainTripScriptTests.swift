@@ -4,16 +4,9 @@ import MapStore
 import RouteFinder
 import Testing
 
-@MainActor private func until(_ what: Comment, _ condition: () -> Bool) async throws {
-    for _ in 0..<600 where !condition() { try await Task.sleep(for: .milliseconds(25)) }
-    #expect(condition(), what)
-}
-
 /// The main trip's video script, headless, through `TripModel`. The only app test: it runs the same intents the screens send.
-@MainActor @Test func mainTripVideoScript() async throws {
-    var launch = LaunchOptions(arguments: ["--start", "276335,4685821"])
-    launch.replaySpeed = 100
-    let model = try TripModel(launch: launch)
+@Test func mainTripVideoScript() async throws {
+    let model = try TripModel(launch: LaunchOptions(arguments: ["--start", "276335,4685821"]))
     model.beginLocating()
     // GPS picks no start until the user says they're outdoors.
     #expect(model.screen == .start)
@@ -47,8 +40,8 @@ import Testing
     #expect(model.canGo)
     #expect(model.options.count == 1)
     let fastest = try #require(model.session?.activeRoute)
-    #expect(TripFormat.clock(fastest.path.metrics.timeMS) == "3:43")
-    #expect(TripFormat.clock(fastest.path.metrics.outdoorTimeMS) == "1:48")
+    #expect(fastest.path.metrics.timeMS.clockText == "3:43")
+    #expect(fastest.path.metrics.outdoorTimeMS.clockText == "1:48")
 
     // Balanced to show the options, then back to Fastest before Go.
     model.setPreset(.balanced)
@@ -71,9 +64,11 @@ import Testing
     #expect(model.isWaitingForGPS(at: .now))
     #expect(model.hasLaterIndoorLeg && !model.routeEndsOutdoors)
 
-    // The replayed walk moves outdoor steps, then waits at the door for "I'm inside".
-    let lastOutdoor = try #require(model.session?.activeRoute.legs.first { $0.mode == .outdoor }).instructions.upperBound - 1
-    try await until("the walk reaches the door") { model.session?.stepIndex == lastOutdoor }
+    // The replayed walk moves outdoor steps, then waits at the door for "I'm inside". Each fix arrives when it was taken.
+    let route = try #require(model.session?.activeRoute)
+    let lastOutdoor = try #require(route.legs.first { $0.mode == .outdoor }).instructions.upperBound - 1
+    for fix in route.simulatedWalk() { model.accept(fix, now: fix.sampledAt) }
+    #expect(model.session?.stepIndex == lastOutdoor)
     #expect(model.session?.state == .tracking)
     #expect(model.isOutdoors)
     model.goInside()
@@ -87,7 +82,7 @@ import Testing
     let before = model.session?.activeRoute.routeID
     model.reportBlocked(blocked)
     #expect(model.session?.activeRoute.routeID != before)
-    #expect(model.notice != nil)
+    #expect(model.notice(at: .now) != nil)
     #expect(model.session?.constraints.excludedEdges.isEmpty == false)
 
     // Tap through to the last step; arrive, undo, arrive, finish.

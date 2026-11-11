@@ -1,8 +1,7 @@
 import Foundation
 
 /// Core ranking engine implementing RANK-3, RANK-4, and RANK-6 (§4.4.4, §4.6.5, §4.8.11).
-public enum RouteRankingEngine {
-
+extension RankedResult {
     /// Standard time budget for the ranking process (§4.6.5, §4.9.5).
     public static let defaultTimeoutSeconds: Double = 1.5
 
@@ -56,8 +55,8 @@ public enum RouteRankingEngine {
 
         if isExplicitFastestPure {
             // Explicit Fastest tap blocks alternatives and weather trigger (§4.8.11)
-            let weights = WeightCalculator.compute(preference: preference!, transitEnabled: transitEnabled)
-            let score = RouteScorer.calculateScore(candidate: baselineCandidate, weights: weights, weather: weather)
+            let weights = EffectiveWeights(preference: preference!, transitEnabled: transitEnabled)
+            let score = baselineCandidate.score(weights: weights, weather: weather)
             return fallbackResult(
                 tripId: tripId,
                 baseline: baselineCandidate,
@@ -81,8 +80,8 @@ public enum RouteRankingEngine {
             effectivePreference = Preference(preset: .balanced, source: .presetButton)
         } else {
             trigger = .none
-            let defaultWeights = WeightCalculator.compute(preference: Preference(preset: .fastest), transitEnabled: transitEnabled)
-            let score = RouteScorer.calculateScore(candidate: baselineCandidate, weights: defaultWeights, weather: weather)
+            let defaultWeights = EffectiveWeights(preference: Preference(preset: .fastest), transitEnabled: transitEnabled)
+            let score = baselineCandidate.score(weights: defaultWeights, weather: weather)
             return fallbackResult(
                 tripId: tripId,
                 baseline: baselineCandidate,
@@ -96,8 +95,8 @@ public enum RouteRankingEngine {
 
         // If no alternatives were found, return baseline only
         guard !alternatives.isEmpty else {
-            let weights = WeightCalculator.compute(preference: effectivePreference, transitEnabled: transitEnabled)
-            let score = RouteScorer.calculateScore(candidate: baselineCandidate, weights: weights, weather: weather)
+            let weights = EffectiveWeights(preference: effectivePreference, transitEnabled: transitEnabled)
+            let score = baselineCandidate.score(weights: weights, weather: weather)
             return fallbackResult(
                 tripId: tripId,
                 baseline: baselineCandidate,
@@ -109,7 +108,7 @@ public enum RouteRankingEngine {
             )
         }
 
-        let weights = WeightCalculator.compute(preference: effectivePreference, transitEnabled: transitEnabled)
+        let weights = EffectiveWeights(preference: effectivePreference, transitEnabled: transitEnabled)
 
         // 2. Candidate Filtering on Alternatives Only (Baseline is exempt, §4.8.11)
         var survivingAlternatives = alternatives.filter { !$0.isBaseline && $0.isValid }
@@ -130,11 +129,11 @@ public enum RouteRankingEngine {
 
         // 3. Score all surviving candidates
         var scoredCandidates: [(candidate: RouteCandidate, score: Double)] = []
-        let baselineScore = RouteScorer.calculateScore(candidate: baselineCandidate, weights: weights, weather: weather)
+        let baselineScore = baselineCandidate.score(weights: weights, weather: weather)
         scoredCandidates.append((baselineCandidate, baselineScore.isFinite ? baselineScore : 0.0))
 
         for alt in survivingAlternatives {
-            let score = RouteScorer.calculateScore(candidate: alt, weights: weights, weather: weather)
+            let score = alt.score(weights: weights, weather: weather)
             if score.isFinite {
                 scoredCandidates.append((alt, score))
             }
@@ -148,7 +147,7 @@ public enum RouteRankingEngine {
                 return true
             }
             let isDominated = allCandidatesForDominance.contains { other in
-                other.id != item.candidate.id && RouteScorer.isClearlyInferior(candidate: item.candidate, comparedTo: other)
+                other.id != item.candidate.id && item.candidate.isClearlyInferior(to: other)
             }
             return !isDominated
         }
@@ -184,10 +183,9 @@ public enum RouteRankingEngine {
         let options = finalSelections.map { item in
             // Every alternative can be pruned, and a baseline left alone has nothing to be compared with.
             let explanation = finalSelections.count == 1
-                ? TradeoffExplainer.explainLoneBaseline(trigger: trigger, weather: weather, foundNoAlternatives: true)
-                : TradeoffExplainer.explain(
-                    candidate: item.candidate,
-                    fastest: fastestCandidate,
+                ? RouteCandidate.loneBaselineExplanation(trigger: trigger, weather: weather, foundNoAlternatives: true)
+                : item.candidate.explanation(
+                    comparedTo: fastestCandidate,
                     trigger: trigger,
                     weather: weather
                 )
@@ -219,49 +217,30 @@ public enum RouteRankingEngine {
         preference: Preference? = nil,
         weather: WeatherContext? = nil,
         transitEnabled: Bool = false,
-        timeoutSeconds: Double = defaultTimeoutSeconds,
-        operationDelayNanoseconds: UInt64 = 0
+        timeoutSeconds: Double = defaultTimeoutSeconds
     ) async -> RankedResult {
-        let ranked = await withinBudget(timeoutSeconds) { () -> RankedResult? in
-            if operationDelayNanoseconds > 0 {
-                try? await Task.sleep(nanoseconds: operationDelayNanoseconds)
-            }
-            guard !Task.isCancelled else { return nil }
-            return rankSync(
-                tripId: tripId,
-                baseline: baseline,
-                alternatives: alternatives,
-                preference: preference,
-                weather: weather,
-                transitEnabled: transitEnabled
-            )
-        }
-        return ranked ?? timedOutResult(tripId: tripId, baseline: baseline, preference: preference, weather: weather,
-                                        transitEnabled: transitEnabled)
+        let deadline = ContinuousClock.now + .seconds(timeoutSeconds)
+        let ranked = rankSync(
+            tripId: tripId,
+            baseline: baseline,
+            alternatives: alternatives,
+            preference: preference,
+            weather: weather,
+            transitEnabled: transitEnabled
+        )
+        return ContinuousClock.now < deadline ? ranked : timedOutResult(tripId: tripId, baseline: baseline,
+                                                                         preference: preference, weather: weather,
+                                                                         transitEnabled: transitEnabled)
     }
 
-    /// The first of the work and the clock to finish. Cancellation only asks: a task group waits for its children, so
-    /// work must check for it, which is why `alternativeRoutes` looks between searches.
-    private static func withinBudget<Answer: Sendable>(_ seconds: Double,
-                                                       _ work: @escaping @Sendable () async -> Answer?) async -> Answer? {
-        let nanoseconds = UInt64(max(0.0001, seconds) * 1_000_000_000)
-        return await withTaskGroup(of: Answer?.self) { group in
-            group.addTask { await work() }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: nanoseconds)
-                return nil
-            }
-            let first = await group.next()
-            group.cancelAll()
-            return first ?? nil
-        }
-    }
+    // The first of the work and the clock to finish. Cancellation only asks: a task group waits for its children, so
+    // work must check for it, which is why `alternativeRoutes` looks between searches.
 
     private static func timedOutResult(tripId: String, baseline: RouteCandidate, preference: Preference?,
                                        weather: WeatherContext?, transitEnabled: Bool) -> RankedResult {
-        let weights = WeightCalculator.compute(preference: preference ?? Preference(preset: .fastest),
+        let weights = EffectiveWeights(preference: preference ?? Preference(preset: .fastest),
                                                transitEnabled: transitEnabled)
-        let score = RouteScorer.calculateScore(candidate: baseline, weights: weights, weather: weather)
+        let score = baseline.score(weights: weights, weather: weather)
         return fallbackResult(tripId: tripId, baseline: baseline, score: score.isFinite ? score : 0.0,
                               preference: preference, weather: weather, reason: "timeout_exceeded", trigger: .none)
     }
@@ -281,13 +260,11 @@ public enum RouteRankingEngine {
         preference: Preference? = nil,
         weather: WeatherContext? = nil,
         transitEnabled: Bool = false,
-        timeoutSeconds: Double = defaultTimeoutSeconds,
-        operationDelayNanoseconds: UInt64 = 0
+        timeoutSeconds: Double = defaultTimeoutSeconds
     ) async -> RankedResult {
         await rankedAlternatives(tripId: tripId, search: search, origin: origin, destination: destination,
                                  constraints: constraints, baseline: baseline, preference: preference, weather: weather,
-                                 transitEnabled: transitEnabled, timeoutSeconds: timeoutSeconds,
-                                 operationDelayNanoseconds: operationDelayNanoseconds).result
+                                 transitEnabled: transitEnabled, timeoutSeconds: timeoutSeconds).result
     }
 
     /// Ranking, plus the paths and baseline labels it found, because a session needs both and they cost a search.
@@ -301,9 +278,10 @@ public enum RouteRankingEngine {
         preference: Preference?,
         weather: WeatherContext?,
         transitEnabled: Bool = false,
-        timeoutSeconds: Double = defaultTimeoutSeconds,
-        operationDelayNanoseconds: UInt64 = 0
+        timeoutSeconds: Double = defaultTimeoutSeconds
     ) async -> (result: RankedResult, alternatives: Alternatives) {
+        // Async with no suspension, so the search runs on the global executor rather than blocking the caller's actor.
+        let deadline = ContinuousClock.now + .seconds(timeoutSeconds)
         let baselineCandidate = RouteCandidate(path: baseline, isBaseline: true)
         let none = Alternatives(paths: [], baselineLabels: [])
 
@@ -313,11 +291,11 @@ public enum RouteRankingEngine {
         let shouldGenerateAlternatives = !isExplicitFastestPure && (preference != nil || isWeatherTriggered)
 
         guard shouldGenerateAlternatives else {
-            let defaultWeights = WeightCalculator.compute(
+            let defaultWeights = EffectiveWeights(
                 preference: preference ?? Preference(preset: .fastest),
                 transitEnabled: transitEnabled
             )
-            let score = RouteScorer.calculateScore(candidate: baselineCandidate, weights: defaultWeights, weather: weather)
+            let score = baselineCandidate.score(weights: defaultWeights, weather: weather)
             return (fallbackResult(
                 tripId: tripId,
                 baseline: baselineCandidate,
@@ -340,23 +318,17 @@ public enum RouteRankingEngine {
         ) ?? AlternativeRequest()!
 
         // 3 & 4. Generate, filter and rank inside one budget, because the search is the part that can run long.
-        let answer = await withinBudget(timeoutSeconds) { () -> (RankedResult, Alternatives)? in
-            if operationDelayNanoseconds > 0 {
-                try? await Task.sleep(nanoseconds: operationDelayNanoseconds)
-            }
-            guard !Task.isCancelled else { return nil }
-            let found = search.alternativeRoutes(from: origin, to: destination, constraints: constraints,
-                                                 baseline: baseline, request: request)
-            guard !Task.isCancelled else { return nil }
-            let distinct = RouteSearch.distinctAlternatives(found.paths, baseline: baseline)
-            let result = rankSync(tripId: tripId, baseline: baselineCandidate,
-                                  alternatives: distinct.map { RouteCandidate(path: $0, isBaseline: false) },
-                                  preference: preference, weather: weather, transitEnabled: transitEnabled)
-            return (result, Alternatives(paths: distinct, baselineLabels: found.baselineLabels))
+        let found = search.alternativeRoutes(from: origin, to: destination, constraints: constraints,
+                                             baseline: baseline, request: request, deadline: deadline)
+        guard !Task.isCancelled, ContinuousClock.now < deadline else {
+            return (timedOutResult(tripId: tripId, baseline: baselineCandidate, preference: preference, weather: weather,
+                                   transitEnabled: transitEnabled), none)
         }
-        return answer.map { (result: $0.0, alternatives: $0.1) }
-            ?? (timedOutResult(tripId: tripId, baseline: baselineCandidate, preference: preference, weather: weather,
-                               transitEnabled: transitEnabled), none)
+        let distinct = RouteSearch.distinctAlternatives(found.paths, baseline: baseline)
+        let result = rankSync(tripId: tripId, baseline: baselineCandidate,
+                              alternatives: distinct.map { RouteCandidate(path: $0, isBaseline: false) },
+                              preference: preference, weather: weather, transitEnabled: transitEnabled)
+        return (result, Alternatives(paths: distinct, baselineLabels: found.baselineLabels))
     }
 
     private static func fallbackResult(
@@ -368,7 +340,7 @@ public enum RouteRankingEngine {
         reason: String,
         trigger: RankingTrigger
     ) -> RankedResult {
-        let explanation = baseline.isValid ? TradeoffExplainer.explainLoneBaseline(
+        let explanation = baseline.isValid ? RouteCandidate.loneBaselineExplanation(
             trigger: trigger,
             weather: weather,
             foundNoAlternatives: reason == "no_alternatives"

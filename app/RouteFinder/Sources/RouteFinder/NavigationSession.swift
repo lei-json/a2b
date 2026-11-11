@@ -210,7 +210,7 @@ public struct NavigationSession: Sendable {
         case .failure(let failure): return .failure(failure)
         case .success(var session):
             let baseline = session.activeRoute.path
-            let (ranking, found) = await RouteRankingEngine.rankedAlternatives(
+            let (ranking, found) = await RankedResult.rankedAlternatives(
                 tripId: session.id.uuidString, search: search, origin: origin.endpoint, destination: destination.endpoint,
                 constraints: session.constraints, baseline: baseline, preference: preference, weather: weather)
             let offered = ranking.options.compactMap { option in found.paths.first { $0.pathID == option.routeId } }

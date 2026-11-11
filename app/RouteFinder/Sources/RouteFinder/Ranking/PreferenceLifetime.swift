@@ -1,19 +1,14 @@
 import Foundation
 
 /// Expiration and lifetime calculation for preferences (§4.4.4, §4.5.2).
-public enum PreferenceLifetime {
-    /// Computes the exact expiration timestamp for a given preference scope.
+extension PreferenceScope {
+    /// Computes the exact expiration timestamp for this preference scope.
     /// - Parameters:
-    ///   - scope: Target lifetime scope.
     ///   - referenceDate: Anchor date (defaults to current time).
     ///   - calendar: Calendar used for date component calculation.
     /// - Returns: Expiration Date, or nil if no fixed time limit applies.
-    public static func computeExpiration(
-        scope: PreferenceScope,
-        referenceDate: Date = .now,
-        calendar: Calendar = .current
-    ) -> Date? {
-        switch scope {
+    public func expiration(from referenceDate: Date = .now, calendar: Calendar = .current) -> Date? {
+        switch self {
         case .thisTrip:
             // Dynamic lifetime: invalidated at session arrival or termination
             nil
@@ -25,17 +20,15 @@ public enum PreferenceLifetime {
             nil
         }
     }
+}
 
-    /// Determines whether a preference has expired against the given date.
+extension Preference {
+    /// Determines whether this preference has expired against the given date.
     /// - Parameters:
-    ///   - preference: The preference to check.
     ///   - currentDate: Current evaluation timestamp.
     /// - Returns: True if expired and subject to deletion.
-    public static func isExpired(
-        preference: Preference,
-        currentDate: Date = .now
-    ) -> Bool {
-        guard let expiresAt = preference.expiresAt else { return false }
+    public func isExpired(at currentDate: Date = .now) -> Bool {
+        guard let expiresAt else { return false }
         return currentDate > expiresAt
     }
 }

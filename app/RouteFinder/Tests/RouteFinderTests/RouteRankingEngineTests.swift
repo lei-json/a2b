@@ -37,7 +37,7 @@ struct RouteRankingEngineTests {
         let pref = Preference(preset: .fastest)
         let badWeather = WeatherContext(status: .fresh, discomfort: 0.9)
 
-        let result = RouteRankingEngine.rankSync(
+        let result = RankedResult.rankSync(
             tripId: "T1",
             baseline: baseline,
             alternatives: [indoorAlt, outdoorAlt],
@@ -56,7 +56,7 @@ struct RouteRankingEngineTests {
     func testNoPreferenceNoWeatherTrigger() {
         let goodWeather = WeatherContext(status: .fresh, discomfort: 0.2)
 
-        let result = RouteRankingEngine.rankSync(
+        let result = RankedResult.rankSync(
             tripId: "T1",
             baseline: baseline,
             alternatives: [indoorAlt, outdoorAlt],
@@ -73,7 +73,7 @@ struct RouteRankingEngineTests {
     func testBadWeatherTriggersBalancedRanking() {
         let badWeather = WeatherContext(status: .fresh, discomfort: 0.8)
 
-        let result = RouteRankingEngine.rankSync(
+        let result = RankedResult.rankSync(
             tripId: "T1",
             baseline: baseline,
             alternatives: [indoorAlt, outdoorAlt],
@@ -93,7 +93,7 @@ struct RouteRankingEngineTests {
     func testStayIndoorsFiltersAlternativesOnly() {
         let pref = Preference(preset: .stayIndoors)
 
-        let result = RouteRankingEngine.rankSync(
+        let result = RankedResult.rankSync(
             tripId: "T1",
             baseline: baseline, // baseline has 120s outdoor time
             alternatives: [indoorAlt, outdoorAlt], // outdoorAlt has 250s outdoor
@@ -118,7 +118,7 @@ struct RouteRankingEngineTests {
             floorChanges: 1
         )
 
-        let result = RouteRankingEngine.rankSync(
+        let result = RankedResult.rankSync(
             tripId: "T1",
             baseline: baseline,
             alternatives: [outdoorAlt, verySlowAlt],
@@ -143,7 +143,7 @@ struct RouteRankingEngineTests {
             floorChanges: 1
         )
 
-        let result = RouteRankingEngine.rankSync(
+        let result = RankedResult.rankSync(
             tripId: "T1",
             baseline: baseline,
             alternatives: [outdoorAlt, dominatedAlt],
@@ -168,7 +168,7 @@ struct RouteRankingEngineTests {
         let alt3 = RouteCandidate(id: "A3", timeSeconds: 120.0, outdoorTimeSeconds: 40.0, floorChanges: 2)
         let alt4 = RouteCandidate(id: "A4", timeSeconds: 130.0, outdoorTimeSeconds: 20.0, floorChanges: 2)
 
-        let result = RouteRankingEngine.rankSync(
+        let result = RankedResult.rankSync(
             tripId: "T1",
             baseline: baseline, // baseline has time 300s, outdoor 120s and will rank 5th
             alternatives: [alt1, alt2, alt3, alt4],
@@ -189,7 +189,7 @@ struct RouteRankingEngineTests {
     @Test("Async rank completes within budget under normal conditions")
     func testAsyncRankSuccess() async {
         let pref = Preference(preset: .balanced)
-        let result = await RouteRankingEngine.rank(
+        let result = await RankedResult.rank(
             tripId: "T1",
             baseline: baseline,
             alternatives: [indoorAlt, outdoorAlt],
@@ -204,13 +204,12 @@ struct RouteRankingEngineTests {
     func testAsyncRankTimeoutFallback() async {
         let pref = Preference(preset: .balanced)
 
-        let result = await RouteRankingEngine.rank(
+        let result = await RankedResult.rank(
             tripId: "T1",
             baseline: baseline,
             alternatives: [indoorAlt, outdoorAlt],
             preference: pref,
-            timeoutSeconds: 0.005,
-            operationDelayNanoseconds: 50_000_000
+            timeoutSeconds: 0
         )
 
         #expect(result.status == .baselineOnly)
@@ -226,7 +225,7 @@ struct RouteRankingEngineTests {
         let invalidBaseline = RouteCandidate(id: "BAD", timeSeconds: -50.0, outdoorTimeSeconds: 10.0, isBaseline: true)
         let pref = Preference(preset: .balanced)
 
-        let result = RouteRankingEngine.rankSync(
+        let result = RankedResult.rankSync(
             tripId: "T1",
             baseline: invalidBaseline,
             alternatives: [indoorAlt],
@@ -244,7 +243,7 @@ struct RouteRankingEngineTests {
         let badAlt = RouteCandidate(id: "BAD_ALT", timeSeconds: Double.nan, outdoorTimeSeconds: 10.0)
         let pref = Preference(preset: .balanced)
 
-        let result = RouteRankingEngine.rankSync(
+        let result = RankedResult.rankSync(
             tripId: "T1",
             baseline: baseline,
             alternatives: [badAlt, indoorAlt],
@@ -266,7 +265,7 @@ struct RouteRankingEngineTests {
         // Alt B: 260s, 40s outdoor, 2 floors (strictly beaten by Alt A on all 3 metrics)
         let altB = RouteCandidate(id: "ALT_B", timeSeconds: 260.0, outdoorTimeSeconds: 40.0, floorChanges: 2)
 
-        let result = RouteRankingEngine.rankSync(
+        let result = RankedResult.rankSync(
             tripId: "T1",
             baseline: baseline,
             alternatives: [altA, altB],

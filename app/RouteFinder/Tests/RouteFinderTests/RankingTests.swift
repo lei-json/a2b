@@ -19,8 +19,8 @@ private func badWeather() -> WeatherContext {
     let finder = try RouteSearch.build(outdoorGraph()).get()
     let constraints = Constraints(stepFree: true)
     let baseline = try #require(finder.baselineRoute(from: origin, to: destination, constraints: constraints).path)
-    let ranked = await RouteRankingEngine.rankRoutes(tripId: "t", search: finder, origin: origin, destination: destination,
-                                                     constraints: constraints, baseline: baseline)
+    let ranked = await RankedResult.rankRoutes(tripId: "t", search: finder, origin: origin, destination: destination,
+                                               constraints: constraints, baseline: baseline)
     #expect(ranked.status == .baselineOnly && ranked.options.map(\.routeId) == [baseline.pathID])
 }
 
@@ -59,8 +59,8 @@ private func badWeather() -> WeatherContext {
 @Test func explicitFastestBlocksAlternativesEvenInBadWeather() async throws {
     let finder = try RouteSearch.build(outdoorGraph()).get()
     let baseline = try #require(finder.baselineRoute(from: origin, to: destination, constraints: none).path)
-    let ranked = await RouteRankingEngine.rankRoutes(tripId: "t", search: finder, origin: origin, destination: destination,
-                                                     baseline: baseline, preference: Preference(preset: .fastest), weather: badWeather())
+    let ranked = await RankedResult.rankRoutes(tripId: "t", search: finder, origin: origin, destination: destination,
+                                               baseline: baseline, preference: Preference(preset: .fastest), weather: badWeather())
     #expect(ranked.status == .baselineOnly && ranked.fallbackReason == "fastest_blocks_alternatives")
     #expect(ranked.options.first?.explanation == "Fastest route")
 }
@@ -69,18 +69,18 @@ private func badWeather() -> WeatherContext {
     let (graph, finder) = try loadFinder("A2B_PACKAGE")
     let (from, to) = (Endpoint(x: 276498, y: 4685981, maxSnapDistanceM: 20), Endpoint(node: try graph.node("DOW-2114")))
     let baseline = try #require(finder.baselineRoute(from: from, to: to, constraints: none).path)
-    let ranked = await RouteRankingEngine.rankRoutes(tripId: "t", search: finder, origin: from, destination: to,
-                                                     baseline: baseline, weather: badWeather())
+    let ranked = await RankedResult.rankRoutes(tripId: "t", search: finder, origin: from, destination: to,
+                                               baseline: baseline, weather: badWeather())
     #expect(ranked.trigger == .weather && ranked.options.count > 1)
-    let prefixes = TradeoffExplainer.DiscomfortFactor.allCases.map(\.prefix)
+    let prefixes = DiscomfortFactor.allCases.map(\.prefix)
     #expect(ranked.options.allSatisfy { option in prefixes.contains { option.explanation?.hasPrefix($0) == true } })
 }
 
 @Test func aBaselineLeftAloneByPruningHasItsOwnText() async throws {
     let finder = try RouteSearch.build(outdoorGraph()).get()
     let baseline = try #require(finder.baselineRoute(from: origin, to: destination, constraints: none).path)
-    let ranked = await RouteRankingEngine.rankRoutes(tripId: "t", search: finder, origin: origin, destination: destination,
-                                                     baseline: baseline, preference: Preference(preset: .balanced))
+    let ranked = await RankedResult.rankRoutes(tripId: "t", search: finder, origin: origin, destination: destination,
+                                               baseline: baseline, preference: Preference(preset: .balanced))
     #expect(ranked.options.count == 1 && ranked.options[0].explanation == "Fastest route, no alternatives found")
 }
 
@@ -113,9 +113,9 @@ private func badWeather() -> WeatherContext {
 @Test func theBudgetCoversTheAlternativesSearch() async throws {
     let finder = try RouteSearch.build(outdoorGraph()).get()
     let baseline = try #require(finder.baselineRoute(from: origin, to: destination, constraints: none).path)
-    let ranked = await RouteRankingEngine.rankRoutes(tripId: "t", search: finder, origin: origin, destination: destination,
-                                                     baseline: baseline, preference: Preference(preset: .balanced),
-                                                     timeoutSeconds: 0.01, operationDelayNanoseconds: 2_000_000_000)
+    let ranked = await RankedResult.rankRoutes(tripId: "t", search: finder, origin: origin, destination: destination,
+                                               baseline: baseline, preference: Preference(preset: .balanced),
+                                               timeoutSeconds: 0)
     #expect(ranked.status == .baselineOnly && ranked.fallbackReason == "timeout_exceeded")
 }
 
@@ -142,10 +142,10 @@ private func badWeather() -> WeatherContext {
 @Test func aLoneBaselineHasItsOwnText() async throws {
     let finder = try RouteSearch.build(outdoorGraph()).get()
     let baseline = try #require(finder.baselineRoute(from: origin, to: destination, constraints: none).path)
-    let ranked = await RouteRankingEngine.rankRoutes(tripId: "t", search: finder, origin: origin, destination: destination, baseline: baseline)
+    let ranked = await RankedResult.rankRoutes(tripId: "t", search: finder, origin: origin, destination: destination, baseline: baseline)
     #expect(ranked.options.first?.explanation == "Fastest route")
     let candidate = RouteCandidate(path: baseline, isBaseline: true)
-    let empty = RouteRankingEngine.rankSync(tripId: "t", baseline: candidate, alternatives: [], preference: Preference(preset: .balanced))
+    let empty = RankedResult.rankSync(tripId: "t", baseline: candidate, alternatives: [], preference: Preference(preset: .balanced))
     #expect(empty.options.first?.explanation == "Fastest route, no alternatives found")
 }
 

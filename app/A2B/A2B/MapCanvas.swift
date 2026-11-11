@@ -22,7 +22,7 @@ struct MapScene {
 
     init(graph: MapGraph) {
         floorplans = graph.floors.compactMap { floor in
-            guard let url = BundledMap.floorplanURL(floor), let image = UIImage(contentsOfFile: url.path(percentEncoded: false)) else { return nil }
+            guard let url = floor.floorplanURL, let image = UIImage(contentsOfFile: url.path(percentEncoded: false)) else { return nil }
             return Floorplan(image: Image(uiImage: image.preparingForDisplay() ?? image), floor: floor)
         }
         struct Outline: Decodable {
@@ -91,6 +91,7 @@ struct MapCanvas: View, Animatable {
     var lastStepMarker: MapPoint?
     var camera: MapCamera
 
+    // `Animatable` isn't main-actor isolated, so a main-actor property, which a view's would be, can't satisfy it.
     nonisolated var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
         get { AnimatablePair(camera.x, AnimatablePair(camera.y, camera.scale)) }
         set { camera = MapCamera(x: newValue.first, y: newValue.second.first, scale: newValue.second.second) }

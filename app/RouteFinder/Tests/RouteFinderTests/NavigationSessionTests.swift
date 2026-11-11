@@ -378,7 +378,7 @@ func generatedArrivalInstructionDoesNotCompleteTrip(type: EndpointType) throws {
     for started in [false, true] {
         if started { try session.start() }
         let events = session.events
-        let instructions = InstructionSynthesizer.instructions(for: path, in: graph)
+        let instructions = path.instructions(in: graph)
         #expect(instructions.last?.kind == .arrive)
         #expect(instructions.flatMap(\.edgeOccurrences).sorted() == Array(path.halfEdges.indices))
         #expect(session.state == (started ? .started : .planned))
