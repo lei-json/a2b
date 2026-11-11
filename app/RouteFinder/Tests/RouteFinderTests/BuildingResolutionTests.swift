@@ -147,7 +147,7 @@ private enum EntranceTestError: Error { case unresolved }
                                                                     excludeStairs: true, penaltyRounds: 3)))
     #expect(!alternatives.paths.isEmpty)
     #expect(alternatives.paths.allSatisfy { $0.nodeIDs.last == 2 })
-    let ranked = await RouteRankingEngine.rankRoutes(tripId: "fixed-entrance", search: search, origin: origin,
+    let ranked = await RankedResult.rankRoutes(tripId: "fixed-entrance", search: search, origin: origin,
         destination: selected.endpoint, baseline: baseline, preference: Preference(preset: .balanced))
     let paths = [baseline] + alternatives.paths
     #expect(!ranked.options.isEmpty)

@@ -24,18 +24,16 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0,
             floorChanges: 2
         )
-        let explanation = TradeoffExplainer.explain(
-            candidate: sameTimeCandidate,
-            fastest: fastestRoute
+        let explanation = sameTimeCandidate.explanation(
+            comparedTo: fastestRoute
         )
         #expect(explanation == "about the same time")
     }
 
     @Test("Difference of 0s reads 'about the same time'")
     func testTimeZeroSeconds() {
-        let explanation = TradeoffExplainer.explain(
-            candidate: fastestRoute,
-            fastest: fastestRoute
+        let explanation = fastestRoute.explanation(
+            comparedTo: fastestRoute
         )
         #expect(explanation == "about the same time")
     }
@@ -48,7 +46,7 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0,
             floorChanges: 2
         )
-        #expect(TradeoffExplainer.explain(candidate: candidate30, fastest: fastestRoute) == "+1 min")
+        #expect(candidate30.explanation(comparedTo: fastestRoute) == "+1 min")
 
         let candidate60 = RouteCandidate(
             id: "R60",
@@ -56,7 +54,7 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0,
             floorChanges: 2
         )
-        #expect(TradeoffExplainer.explain(candidate: candidate60, fastest: fastestRoute) == "+1 min")
+        #expect(candidate60.explanation(comparedTo: fastestRoute) == "+1 min")
 
         let candidate89 = RouteCandidate(
             id: "R89",
@@ -64,7 +62,7 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0,
             floorChanges: 2
         )
-        #expect(TradeoffExplainer.explain(candidate: candidate89, fastest: fastestRoute) == "+1 min")
+        #expect(candidate89.explanation(comparedTo: fastestRoute) == "+1 min")
     }
 
     @Test("Difference of 90s to 149s reads '+2 min'")
@@ -75,7 +73,7 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0,
             floorChanges: 2
         )
-        #expect(TradeoffExplainer.explain(candidate: candidate90, fastest: fastestRoute) == "+2 min")
+        #expect(candidate90.explanation(comparedTo: fastestRoute) == "+2 min")
 
         let candidate149 = RouteCandidate(
             id: "R149",
@@ -83,7 +81,7 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0,
             floorChanges: 2
         )
-        #expect(TradeoffExplainer.explain(candidate: candidate149, fastest: fastestRoute) == "+2 min")
+        #expect(candidate149.explanation(comparedTo: fastestRoute) == "+2 min")
     }
 
     @Test("Negative time difference reads '-N min'")
@@ -100,7 +98,7 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0,
             floorChanges: 2
         )
-        #expect(TradeoffExplainer.explain(candidate: fasterCandidate, fastest: slowerReference) == "-1 min")
+        #expect(fasterCandidate.explanation(comparedTo: slowerReference) == "-1 min")
     }
 
     // MARK: - Outdoor Portion
@@ -113,9 +111,8 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 0.0, // all indoors
             floorChanges: 2
         )
-        let explanation = TradeoffExplainer.explain(
-            candidate: indoorCandidate,
-            fastest: fastestRoute
+        let explanation = indoorCandidate.explanation(
+            comparedTo: fastestRoute
         )
         #expect(explanation == "+1 min, all indoors")
     }
@@ -134,9 +131,8 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0, // 2 min outside
             floorChanges: 2
         )
-        let explanation = TradeoffExplainer.explain(
-            candidate: outdoorCandidate,
-            fastest: indoorFastest
+        let explanation = outdoorCandidate.explanation(
+            comparedTo: indoorFastest
         )
         #expect(explanation == "+1 min, 2 min outside")
     }
@@ -155,9 +151,8 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0, // 2 min outside (2 min less)
             floorChanges: 2
         )
-        let explanation = TradeoffExplainer.explain(
-            candidate: lessOutdoorCandidate,
-            fastest: heavyOutdoorFastest
+        let explanation = lessOutdoorCandidate.explanation(
+            comparedTo: heavyOutdoorFastest
         )
         #expect(explanation == "+1 min, 2 min less outside")
     }
@@ -172,7 +167,7 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0,
             floorChanges: 1 // 1 fewer than fastestRoute (2)
         )
-        #expect(TradeoffExplainer.explain(candidate: oneFewer, fastest: fastestRoute) == "+2 min, 1 fewer floor change")
+        #expect(oneFewer.explanation(comparedTo: fastestRoute) == "+2 min, 1 fewer floor change")
 
         let twoFewer = RouteCandidate(
             id: "R_TWO_FEWER",
@@ -180,7 +175,7 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0,
             floorChanges: 0 // 2 fewer than fastestRoute (2)
         )
-        #expect(TradeoffExplainer.explain(candidate: twoFewer, fastest: fastestRoute) == "+2 min, 2 fewer floor changes")
+        #expect(twoFewer.explanation(comparedTo: fastestRoute) == "+2 min, 2 fewer floor changes")
     }
 
     @Test("More floor changes reads '+1 floor change' or '+N floor changes'")
@@ -191,7 +186,7 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0,
             floorChanges: 3 // +1 floor change
         )
-        #expect(TradeoffExplainer.explain(candidate: oneMore, fastest: fastestRoute) == "+1 min, +1 floor change")
+        #expect(oneMore.explanation(comparedTo: fastestRoute) == "+1 min, +1 floor change")
 
         let twoMore = RouteCandidate(
             id: "R_TWO_MORE",
@@ -199,7 +194,7 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 120.0,
             floorChanges: 4 // +2 floor changes
         )
-        #expect(TradeoffExplainer.explain(candidate: twoMore, fastest: fastestRoute) == "+1 min, +2 floor changes")
+        #expect(twoMore.explanation(comparedTo: fastestRoute) == "+1 min, +2 floor changes")
     }
 
     // MARK: - Metric Difference Numbers Verification
@@ -213,7 +208,7 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 240.0,
             floorChanges: 0
         )
-        let explanation = TradeoffExplainer.explain(candidate: candidate, fastest: fastestRoute)
+        let explanation = candidate.explanation(comparedTo: fastestRoute)
         #expect(explanation == "+2 min, 2 min outside, 2 fewer floor changes")
 
         // Parse all integers from explanation
@@ -237,9 +232,8 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 0.0, // all indoors
             floorChanges: 1 // 1 fewer floor change
         )
-        let explanation = TradeoffExplainer.explain(
-            candidate: combinedCandidate,
-            fastest: fastestRoute
+        let explanation = combinedCandidate.explanation(
+            comparedTo: fastestRoute
         )
         #expect(explanation == "+1 min, all indoors, 1 fewer floor change")
     }
@@ -261,9 +255,8 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 0.0,
             floorChanges: 2
         )
-        let explanation = TradeoffExplainer.explain(
-            candidate: indoorCandidate,
-            fastest: fastestRoute,
+        let explanation = indoorCandidate.explanation(
+            comparedTo: fastestRoute,
             trigger: .weather,
             weather: coldWeather
         )
@@ -286,9 +279,8 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 0.0, // all indoors
             floorChanges: 2
         )
-        let explanation = TradeoffExplainer.explain(
-            candidate: candidate,
-            fastest: fastestRoute,
+        let explanation = candidate.explanation(
+            comparedTo: fastestRoute,
             trigger: .weather,
             weather: rainyWeather
         )
@@ -310,9 +302,8 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 0.0, // all indoors
             floorChanges: 2
         )
-        let explanation = TradeoffExplainer.explain(
-            candidate: candidate,
-            fastest: fastestRoute,
+        let explanation = candidate.explanation(
+            comparedTo: fastestRoute,
             trigger: .weather,
             weather: hotWeather
         )
@@ -335,9 +326,8 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 0.0,
             floorChanges: 2
         )
-        let explanation = TradeoffExplainer.explain(
-            candidate: candidate,
-            fastest: fastestRoute,
+        let explanation = candidate.explanation(
+            comparedTo: fastestRoute,
             trigger: .weather,
             weather: windyWeather
         )
@@ -358,9 +348,8 @@ struct TradeoffExplainerTests {
             outdoorTimeSeconds: 0.0,
             floorChanges: 2
         )
-        let explanation = TradeoffExplainer.explain(
-            candidate: indoorCandidate,
-            fastest: fastestRoute,
+        let explanation = indoorCandidate.explanation(
+            comparedTo: fastestRoute,
             trigger: .preference,
             weather: badWeather
         )
@@ -370,7 +359,7 @@ struct TradeoffExplainerTests {
 
     // MARK: - Integration with RouteRankingEngine
 
-    @Test("RouteRankingEngine.rankSync populates explanations matching metrics")
+    @Test("RankedResult.rankSync populates explanations matching metrics")
     func testRankingEnginePopulatesExplanations() {
         let coldWeather = WeatherContext(
             status: .fresh,
@@ -385,7 +374,7 @@ struct TradeoffExplainerTests {
             floorChanges: 2
         )
 
-        let result = RouteRankingEngine.rankSync(
+        let result = RankedResult.rankSync(
             tripId: "T_TEST",
             baseline: fastestRoute, // 300s, 120s out, 2 floors
             alternatives: [altIndoor], // 360s, 0s out, 2 floors

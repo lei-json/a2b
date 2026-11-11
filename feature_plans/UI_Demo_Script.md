@@ -15,13 +15,12 @@ The limit is 7 minutes. The times below come from the app on the simulator. The 
 - Open `app/A2B/A2B.xcodeproj`. The Run action already uses Release.
 - Copy `Signing.example.xcconfig` to `Signing.xcconfig` and fill it in. A free Apple ID's build expires after 7 days, so rebuild just before filming.
 - Grant location before filming, so the prompt stays off camera.
-- The main trip is live GPS, with `--start 276335,4685821` as the fallback.
-- Launch arguments are in the scheme's Run > Arguments, unticked. A home-screen relaunch loses them and returns to live GPS, so start replay clips from Xcode.
+- The main trip is live GPS, filmed on campus. `--start 276335,4685821` is the fallback for its start, but nothing moves the outdoor steps after Go, so outdoor walking is always filmed live.
+- Launch arguments are in the scheme's Run > Arguments, unticked. A home-screen relaunch loses them and returns to live GPS, so start fixed-start clips from Xcode.
 
 | Argument | Effect |
 |---|---|
-| `--start x,y` | Fixed start, with replay from Go. **Outdoors** on the start screen means this point |
-| `--walk name` | Replays `Documents/name.jsonl` instead of a simulated walk |
+| `--start x,y` | Fixed start. **Outdoors** on the start screen means this point |
 | `--log-walk` | Appends every fix to `Documents/walk-<time>.jsonl`. Get it from Xcode's Devices window |
 
 To test live GPS without walking, use Debug > Simulate Location > Add GPX File and pick `app/A2B/MainTrip.gpx`. To make another from a recorded walk, run `tools/gpx/walk_to_gpx.py` in the `tools/convert` environment.
@@ -61,7 +60,7 @@ To test live GPS without walking, use Debug > Simulate Location > Add GPX File a
 | Tap the step banner to open the steps list, then close it | "The whole list is one tap away." | IOPE-4 |
 | At the door, tap **I'm inside** | "At the door, guidance switches to the floorplan." | NAV-4 leg switch |
 
-On a replay take, tap "I'm inside" within 10 s of the walk ending. Otherwise "Waiting for GPS" appears.
+When rehearsing with the GPX file, tap "I'm inside" within 10 s of the walk ending. Otherwise "Waiting for GPS" appears.
 
 ### Scene 4: Indoors, block, reroute, arrive (1:40–3:00)
 
@@ -84,7 +83,7 @@ Each clip starts with **Outdoors** on the start screen.
 |---|---|---|---|
 | Wheelchair | `--start 276183,4685858` | Room 2114. **Preferences > Wheelchair accessible**: 1:27 becomes 1:56, and "Not wheelchair accessible" disappears | IOPE-A1 |
 | Stay Indoors | `--start 276212,4685980` | Search "ggbl 1010". Tap **Stay Indoors**: the top pick changes from 7:19 with 5:09 outside to 8:04 with 4:25 outside, "+1 min, 1 min less outside" | RANK-1, RANK-2, RANK-3/4/6, RANK-5 |
-| Outdoor arrival | `--start 276183,4685848` | Search "gg brown" and pick the building. Tap **Go**. It arrives at the door on its own after about 0:39. Then tap **Not here? Continue directions** | NAV-6 GPS arrival, IOPE-1 building destination |
+| Outdoor arrival | None, live on campus, starting about 40 s' walk from GG Brown | Search "gg brown" and pick the building. Tap **Go** and walk to the door: it arrives on its own. Then tap **Not here? Continue directions** | NAV-6 GPS arrival, IOPE-1 building destination |
 
 ## Part 2: The Figma prototype (4:15–6:45)
 

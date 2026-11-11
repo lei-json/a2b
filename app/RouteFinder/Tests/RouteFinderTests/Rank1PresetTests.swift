@@ -12,7 +12,7 @@ struct Rank1PresetTests {
         let pref = Preference(preset: .fastest)
         #expect(!pref.hasModifiers)
 
-        let weights = WeightCalculator.compute(preference: pref, transitEnabled: false)
+        let weights = EffectiveWeights(preference: pref, transitEnabled: false)
         #expect(weights.outdoorWeight == 0.0)
         #expect(weights.floorWeightSeconds == 0.0)
         #expect(weights.stairWeightSeconds == 0.0)
@@ -26,7 +26,7 @@ struct Rank1PresetTests {
     @Test("Balanced base weights match published table §4.8.11")
     func testBalancedBase() {
         let pref = Preference(preset: .balanced)
-        let weights = WeightCalculator.compute(preference: pref, transitEnabled: false)
+        let weights = EffectiveWeights(preference: pref, transitEnabled: false)
 
         #expect(weights.outdoorWeight == 1.0)
         #expect(weights.floorWeightSeconds == 20.0)
@@ -41,7 +41,7 @@ struct Rank1PresetTests {
     @Test("Stay Indoors implies outdoorFilter none and outdoor weight 4.0")
     func testStayIndoorsBase() {
         let pref = Preference(preset: .stayIndoors)
-        let weights = WeightCalculator.compute(preference: pref, transitEnabled: false)
+        let weights = EffectiveWeights(preference: pref, transitEnabled: false)
 
         #expect(weights.outdoorWeight == 4.0)
         #expect(weights.floorWeightSeconds == 20.0)
@@ -57,14 +57,14 @@ struct Rank1PresetTests {
         let pref = Preference(preset: .avoidBus)
 
         // When transit enabled (SG1 active)
-        let enabledWeights = WeightCalculator.compute(preference: pref, transitEnabled: true)
+        let enabledWeights = EffectiveWeights(preference: pref, transitEnabled: true)
         #expect(enabledWeights.outdoorWeight == 1.0)
         #expect(enabledWeights.floorWeightSeconds == 20.0)
         #expect(enabledWeights.stairWeightSeconds == 5.0)
         #expect(enabledWeights.busPenaltySeconds == 300.0)
 
         // When transit disabled (default in Skeletal/MVP)
-        let disabledWeights = WeightCalculator.compute(preference: pref, transitEnabled: false)
+        let disabledWeights = EffectiveWeights(preference: pref, transitEnabled: false)
         #expect(disabledWeights.outdoorWeight == 1.0)
         #expect(disabledWeights.floorWeightSeconds == 20.0)
         #expect(disabledWeights.stairWeightSeconds == 5.0)
@@ -76,12 +76,12 @@ struct Rank1PresetTests {
     @Test("Outdoor tolerance low doubles outdoor weight")
     func testOutdoorToleranceLow() {
         let balancedPref = Preference(preset: .balanced, outdoorTolerance: .low)
-        let balancedWeights = WeightCalculator.compute(preference: balancedPref)
+        let balancedWeights = EffectiveWeights(preference: balancedPref)
         #expect(balancedWeights.outdoorWeight == 2.0)
         #expect(balancedWeights.outdoorFilter == .low)
 
         let indoorPref = Preference(preset: .stayIndoors, outdoorTolerance: .low)
-        let indoorWeights = WeightCalculator.compute(preference: indoorPref)
+        let indoorWeights = EffectiveWeights(preference: indoorPref)
         #expect(indoorWeights.outdoorWeight == 8.0)
         #expect(indoorWeights.outdoorFilter == .low) // Explicit .low overrides implicit .none
     }
@@ -89,7 +89,7 @@ struct Rank1PresetTests {
     @Test("Fewer floor changes triples floor weight")
     func testFewerFloorChanges() {
         let pref = Preference(preset: .balanced, fewerFloorChanges: true)
-        let weights = WeightCalculator.compute(preference: pref)
+        let weights = EffectiveWeights(preference: pref)
 
         #expect(weights.floorWeightSeconds == 60.0)
         #expect(weights.stairWeightSeconds == 5.0) // Stair weight stays unchanged
@@ -99,7 +99,7 @@ struct Rank1PresetTests {
     @Test("Max extra minutes clamps and converts to seconds")
     func testMaxExtraMinutes() {
         let pref = Preference(preset: .balanced, maxExtraMinutes: 3)
-        let weights = WeightCalculator.compute(preference: pref)
+        let weights = EffectiveWeights(preference: pref)
         #expect(weights.maxExtraSeconds == 180.0)
 
         // Clamping check: 0 to 15
@@ -115,7 +115,7 @@ struct Rank1PresetTests {
         let pref = Preference(preset: .fastest, maxExtraMinutes: 2, outdoorTolerance: .low, fewerFloorChanges: true)
         #expect(pref.hasModifiers)
 
-        let weights = WeightCalculator.compute(preference: pref)
+        let weights = EffectiveWeights(preference: pref)
         #expect(weights.outdoorWeight == 0.0) // 0 * 2 = 0
         #expect(weights.floorWeightSeconds == 0.0) // 0 * 3 = 0
         #expect(weights.stairWeightSeconds == 0.0)
@@ -176,7 +176,7 @@ struct Rank1PresetTests {
         calendar.timeZone = TimeZone(identifier: "America/Detroit")!
 
         let referenceDate = calendar.date(from: DateComponents(year: 2026, month: 10, day: 29, hour: 14, minute: 30))!
-        let expiresAt = PreferenceLifetime.computeExpiration(scope: .today, referenceDate: referenceDate, calendar: calendar)
+        let expiresAt = PreferenceScope.today.expiration(from: referenceDate, calendar: calendar)
 
         #expect(expiresAt != nil)
         let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: expiresAt!)
@@ -189,19 +189,19 @@ struct Rank1PresetTests {
 
         let pref = Preference(preset: .balanced, scope: .today, expiresAt: expiresAt)
         let beforeMidnight = calendar.date(from: DateComponents(year: 2026, month: 10, day: 29, hour: 23, minute: 0))!
-        #expect(!PreferenceLifetime.isExpired(preference: pref, currentDate: beforeMidnight))
+        #expect(!pref.isExpired(at: beforeMidnight))
 
         let afterMidnight = calendar.date(from: DateComponents(year: 2026, month: 10, day: 30, hour: 0, minute: 1))!
-        #expect(PreferenceLifetime.isExpired(preference: pref, currentDate: afterMidnight))
+        #expect(pref.isExpired(at: afterMidnight))
     }
 
     @Test("UntilChanged scope never expires")
     func testLifetimeUntilChanged() {
-        let expiresAt = PreferenceLifetime.computeExpiration(scope: .untilChanged)
+        let expiresAt = PreferenceScope.untilChanged.expiration()
         #expect(expiresAt == nil)
 
         let pref = Preference(preset: .fastest, scope: .untilChanged, expiresAt: expiresAt)
         let futureDate = Date().addingTimeInterval(86400 * 365)
-        #expect(!PreferenceLifetime.isExpired(preference: pref, currentDate: futureDate))
+        #expect(!pref.isExpired(at: futureDate))
     }
 }

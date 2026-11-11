@@ -45,7 +45,7 @@ private func session(to room: String, positioning: NavigationSession.Positioning
     let lift = try #require(search.baselineRoute(from: Endpoint(node: from), to: Endpoint(node: liftTo), constraints: none).path)
     #expect(lift.metrics.stairs == 0 && lift.metrics.elevators == 1)
     #expect(try lift.halfEdges.count { try graph.edge($0.edgeID).kind == .elevator } == lift.metrics.floorChanges)
-    #expect(InstructionSynthesizer.instructions(for: lift, in: graph).count { $0.kind == .elevator } == 1)
+    #expect(lift.instructions(in: graph).count { $0.kind == .elevator } == 1)
 }
 
 @Test func tapsWalkTheWholeRouteAcrossLegsAndStopAtTheLastStep() throws {

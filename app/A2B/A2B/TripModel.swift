@@ -1,4 +1,3 @@
-import CoreLocation
 import Foundation
 import MapStore
 import Observation
@@ -8,9 +7,7 @@ import RouteFinder
 /// live GPS, so replay clips must be started from Xcode.
 struct LaunchOptions {
     var fixedStart: MapPoint?
-    var walkName: String?
     var logsWalk = false
-    var replaySpeed = 1.0
 
     init(arguments: [String] = ProcessInfo.processInfo.arguments) {
         // Xcode passes a scheme argument with spaces as separate words only sometimes, so both spellings work.
@@ -20,7 +17,6 @@ struct LaunchOptions {
         }
         let coordinates = value(after: "--start")?.split(separator: ",").compactMap { Double($0) } ?? []
         fixedStart = coordinates.count == 2 ? MapPoint(x: coordinates[0], y: coordinates[1]) : nil
-        walkName = value(after: "--walk")
         logsWalk = words.contains("--log-walk")
     }
 }
@@ -77,12 +73,14 @@ enum SearchMode: String, Identifiable {
     var id: String { rawValue }
 }
 
-@MainActor @Observable
+@Observable
 final class TripModel {
     /// Listed rather than read from `Preset.allCases`, which also holds Avoid Bus.
     static let presets: [(preset: Preset, title: String)] = [(.fastest, "Fastest"), (.balanced, "Balanced"), (.stayIndoors, "Stay Indoors")]
     private static let positioning = NavigationSession.Positioning(outdoor: true, indoor: false)
     private static let freshFixAge: TimeInterval = 10
+    private static let findingTimeout: TimeInterval = 10
+    private static let noticeDuration: TimeInterval = 5
     private static let failedCall = "That didn't work. Try again."
 
     @ObservationIgnored let graph: MapGraph
@@ -98,7 +96,11 @@ final class TripModel {
     private(set) var session: NavigationSession?
     private(set) var latestFix: LocationFix?
     private(set) var startStatus = StartStatus.unchosen
-    private(set) var notice: String?
+    private var notice: String?
+    /// Nothing fires when these pass, so the views re-check them with a `TimelineView` scheduled at each one. GPS stays
+    /// silent with no signal, which is why "Finding your location" ends on the clock rather than on an event.
+    private(set) var noticeDeadline = Date.distantPast
+    private(set) var findingDeadline = Date.distantFuture
     private(set) var message: TripMessage?
     private(set) var planMessage: String?
     private(set) var planRequest = 0
@@ -107,15 +109,14 @@ final class TripModel {
     /// What the current session was planned from, so a failed replan puts back whichever input changed.
     @ObservationIgnored private var plannedInputs: TripInputs?
     @ObservationIgnored private var awaitsLocationStart = false
-    @ObservationIgnored private var startTimer: Task<Void, Never>?
-    @ObservationIgnored private var noticeTimer: Task<Void, Never>?
+    /// Denied permission or approximate location, which can arrive before the user taps Outdoors.
+    @ObservationIgnored private var locationUnusable = false
     /// One loop only: an `AsyncStream` splits its elements between consumers, so everything reads from here.
     @ObservationIgnored private var locationLoop: Task<Void, Never>?
-    @ObservationIgnored private var recordedWalk: [LocationFix]?
     @ObservationIgnored private var walkLog: FileHandle?
 
     init(launch: LaunchOptions = LaunchOptions()) throws {
-        let graph = try BundledMap.load().get()
+        let graph = try MapGraph.bundled().get()
         let search = try RouteSearch.build(graph).get()
         let resolver = EndpointResolver(graph: graph, search: search)
         self.graph = graph
@@ -166,10 +167,18 @@ final class TripModel {
 
     var routeEndsOutdoors: Bool { session?.activeRoute.legs.last?.mode == .outdoor }
 
+    func startStatus(at now: Date) -> StartStatus {
+        startStatus == .finding && now >= findingDeadline ? .chooseRoom(nil) : startStatus
+    }
+
+    func notice(at now: Date) -> String? {
+        now < noticeDeadline ? notice : nil
+    }
+
     /// Tells the user what the app is waiting on when Route has no start yet. Nil once there is a start.
-    var startPrompt: String? {
+    func startPrompt(at now: Date) -> String? {
         guard inputs.start == nil else { return nil }
-        switch startStatus {
+        switch startStatus(at: now) {
         case .finding, .chosen: return "Finding your location"
         case .unchosen: return "Choose a starting point"
         case .chooseRoom(let reason):
@@ -241,7 +250,8 @@ final class TripModel {
         options = []
         plannedInputs = nil
         requestPlan()
-        if launch.fixedStart == nil { armStartTimer() }
+        findingDeadline = launch.fixedStart != nil ? .distantFuture
+            : locationUnusable ? .now : .now.addingTimeInterval(Self.findingTimeout)
     }
 
     /// Back to "Where are you starting?", for someone who tapped indoors or outdoors by mistake.
@@ -334,12 +344,10 @@ final class TripModel {
     // MARK: Guidance
 
     func go() {
-        guard canGo, perform({ try $0.start() }) != nil, let route = session?.activeRoute else { return }
+        guard canGo, perform({ try $0.start() }) != nil else { return }
         // Indoors the start step is the room the user just said they're in, so its "I'm near" would ask them to confirm
         // it again. Outdoors GPS moves past it on the first good fix.
         if session?.currentInstruction.kind == .start, !isOutdoors { perform { try $0.advanceStep() } }
-        guard launch.fixedStart != nil else { return }
-        playWalk(recordedWalk ?? LocationFeed.simulatedWalk(along: route))
     }
 
     func advanceStep() {
@@ -373,8 +381,6 @@ final class TripModel {
     }
 
     private func clearTrip() {
-        if launch.fixedStart != nil { locationLoop?.cancel() }
-        noticeTimer?.cancel()
         inputs = TripInputs()
         session = nil
         options = []
@@ -465,10 +471,9 @@ final class TripModel {
     private func reroute(_ call: (inout NavigationSession) throws -> NavigationSession.RerouteResult) {
         guard let result = perform(call) else { return }
         switch result {
-        case .switched(let route):
-            showNotice("\(result.message) \(TripFormat.change(session?.lastRerouteChangeMS ?? 0))")
+        case .switched:
+            showNotice("\(result.message) \((session?.lastRerouteChangeMS ?? 0).changeText)")
             // A recorded walk only matches its original route.
-            if launch.fixedStart != nil { playWalk(LocationFeed.simulatedWalk(along: route)) }
         case .keptRoute(.noRoute), .keptRoute(.noKnownOrigin), .keptRoute(.unresolvedEndpoint):
             message = TripMessage(text: result.message, action: .chooseLocation)
         case .atDestination:
@@ -479,13 +484,8 @@ final class TripModel {
     }
 
     private func showNotice(_ text: String) {
-        noticeTimer?.cancel()
         notice = text
-        noticeTimer = Task {
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled else { return }
-            notice = nil
-        }
+        noticeDeadline = .now.addingTimeInterval(Self.noticeDuration)
     }
 
     // MARK: Location
@@ -494,8 +494,7 @@ final class TripModel {
     /// outdoor arrival. The session itself still ignores positions until Go.
     func beginLocating() {
         if launch.logsWalk { openWalkLog() }
-        guard launch.fixedStart != nil else { return consume(LocationFeed.live()) }
-        if let name = launch.walkName { recordedWalk = Self.readWalk(named: name) }
+        guard launch.fixedStart != nil else { return consume(.live()) }
         latestFix = fixedStartFix
     }
 
@@ -507,14 +506,19 @@ final class TripModel {
         latestFix.flatMap { Date.now.timeIntervalSince($0.sampledAt) <= Self.freshFixAge ? $0 : nil }
     }
 
-    private func playWalk(_ walk: [LocationFix]) {
-        consume(LocationFeed.replay(walk, speed: launch.replaySpeed))
-    }
-
-    private func consume(_ feed: AsyncStream<LocationFix>) {
+    private func consume(_ feed: AsyncStream<LocationReading>) {
         locationLoop?.cancel()
         locationLoop = Task {
-            for await fix in feed { accept(fix) }
+            for await reading in feed {
+                switch reading {
+                case .fix(let fix):
+                    locationUnusable = false
+                    accept(fix)
+                case .unusable:
+                    locationUnusable = true
+                    if awaitsLocationStart { findingDeadline = .now }
+                }
+            }
         }
     }
 
@@ -547,35 +551,14 @@ final class TripModel {
 
     private func stopWaitingForLocationStart() {
         awaitsLocationStart = false
-        startTimer?.cancel()
     }
 
-    /// `LocationFeed.live()` stays silent on no signal and hides the permission answer, so both are read here. Denied or
-    /// approximate location can never produce a usable fix, so those go to "Choose a room" at once.
-    private func armStartTimer() {
-        startTimer?.cancel()
-        startTimer = Task {
-            let manager = CLLocationManager()
-            while manager.authorizationStatus == .notDetermined, !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-            let usable = [.authorizedWhenInUse, .authorizedAlways].contains(manager.authorizationStatus)
-                && manager.accuracyAuthorization == .fullAccuracy
-            if usable { try? await Task.sleep(for: .seconds(10)) }
-            guard !Task.isCancelled, startStatus == .finding else { return }
-            startStatus = .chooseRoom(nil)
-        }
-    }
+    // `LocationFeed.live()` stays silent on no signal and hides the permission answer, so both are read here. Denied or
+    // approximate location can never produce a usable fix, so those go to "Choose a room" at once.
 
     // MARK: Walk files
 
     private static var documents: URL { URL.documentsDirectory }
-
-    private static func readWalk(named name: String) -> [LocationFix]? {
-        guard let text = try? String(contentsOf: documents.appending(path: "\(name).jsonl"), encoding: .utf8) else { return nil }
-        let walk = text.split(separator: "\n").compactMap { try? JSONDecoder().decode(LocationFix.self, from: Data($0.utf8)) }
-        return walk.isEmpty ? nil : walk
-    }
 
     /// One JSON line per fix, written straight away, so a crash doesn't lose the walk.
     private func openWalkLog() {
@@ -601,26 +584,26 @@ extension UnresolvedReason {
     }
 }
 
-/// The formats section 4 of the proposal fixes for each place a time or count appears.
-enum TripFormat {
-    static func clock(_ ms: Int) -> String {
-        let seconds = ms / 1000
+/// The formats section 4 of the proposal fixes for each place a time or count appears. Times are in milliseconds.
+extension Int {
+    var clockText: String {
+        let seconds = self / 1000
         return "\(seconds / 60):" + String(format: "%02d", seconds % 60)
     }
 
-    static func timeLeft(_ ms: Int) -> String {
-        ms < 60_000 ? "Under 1 min" : "\(Int((Double(ms) / 60_000).rounded())) min"
+    var timeLeftText: String {
+        self < 60_000 ? "Under 1 min" : "\(Int((Double(self) / 60_000).rounded())) min"
     }
 
-    static func change(_ ms: Int) -> String {
-        guard abs(ms) >= 30_000 else { return "About the same time" }
-        return "\(ms > 0 ? "+" : "-")\(Int((Double(abs(ms)) / 60_000).rounded())) min"
+    var changeText: String {
+        guard abs(self) >= 30_000 else { return "About the same time" }
+        return "\(self > 0 ? "+" : "-")\(Int((Double(abs(self)) / 60_000).rounded())) min"
     }
 
     /// Counts steps after the current one, including arrive. It reads naturally after a reroute, where "Step 14 of 20"
     /// would jump to "Step 2 of 9".
-    static func stepsLeft(_ remainingInstructions: Int) -> String {
-        switch remainingInstructions - 1 {
+    var stepsLeftText: String {
+        switch self - 1 {
         case ...0: "last step"
         case 1: "1 step left"
         case let count: "\(count) steps left"

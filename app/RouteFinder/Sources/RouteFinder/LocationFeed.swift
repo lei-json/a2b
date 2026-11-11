@@ -17,11 +17,18 @@ public struct LocationFix: Sendable, Hashable, Codable {
     public var isAccurate: Bool { accuracyM.isFinite && (0...20).contains(accuracyM) }
 }
 
+/// What GPS reports. Denied permission and approximate location can never produce a usable fix, so they arrive as
+/// `unusable` and the start screen stops waiting at once instead of timing out.
+public enum LocationReading: Sendable, Hashable {
+    case fix(LocationFix)
+    case unusable
+}
+
 /// Where fixes come from. Both are plain streams, so filming can swap a noisy campus GPS for a saved walk without the
 /// session or the UI knowing. The app must declare `NSLocationWhenInUseUsageDescription`.
-public enum LocationFeed {
+extension AsyncStream<LocationReading> {
     /// A coordinate outside the map's zone has no map point and is dropped.
-    public static func live() -> AsyncStream<LocationFix> {
+    public static func live() -> Self {
         AsyncStream { continuation in
             let task = Task {
                 // Held for as long as updates run; macOS has no such session, and the package also builds there for tests.
@@ -31,10 +38,16 @@ public enum LocationFeed {
                 #endif
                 do {
                     for try await update in CLLocationUpdate.liveUpdates(.otherNavigation) {
+                        if update.authorizationDenied || update.authorizationDeniedGlobally || update.authorizationRestricted
+                            || update.accuracyLimited {
+                            continuation.yield(.unusable)
+                            continue
+                        }
                         guard let location = update.location,
                               let point = MapPoint.location(latitude: location.coordinate.latitude,
                                                             longitude: location.coordinate.longitude) else { continue }
-                        continuation.yield(LocationFix(point: point, accuracyM: location.horizontalAccuracy, sampledAt: location.timestamp))
+                        continuation.yield(.fix(LocationFix(point: point, accuracyM: location.horizontalAccuracy,
+                                                            sampledAt: location.timestamp)))
                     }
                 } catch {}
                 continuation.finish()
@@ -43,30 +56,14 @@ public enum LocationFeed {
         }
     }
 
-    /// Re-stamps each fix as it plays, because NAV-6 refuses a sample that is more than 2 s old.
-    public static func replay(_ walk: [LocationFix], speed: Double = 1) -> AsyncStream<LocationFix> {
-        AsyncStream { continuation in
-            let task = Task {
-                var previous = walk.first?.sampledAt
-                for fix in walk {
-                    if let previous, speed > 0 {
-                        try? await Task.sleep(for: .seconds(fix.sampledAt.timeIntervalSince(previous) / speed))
-                    }
-                    guard !Task.isCancelled else { break }
-                    previous = fix.sampledAt
-                    continuation.yield(LocationFix(point: fix.point, accuracyM: fix.accuracyM, sampledAt: .now))
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
+    // Re-stamps each fix as it plays, because NAV-6 refuses a sample that is more than 2 s old.
+}
 
+extension Route {
     /// A walk along a route's outdoor legs, one fix a second, for when no recording exists.
-    public static func simulatedWalk(along route: Route, startingAt start: Date = .now, speedMPS: Double = 1.4,
-                                     accuracyM: Double = 5) -> [LocationFix] {
-        let outdoors = route.legs.filter { $0.mode == .outdoor }.flatMap { Array($0.edgeOccurrences) }
-        let line = outdoors.flatMap { route.geometry[$0].points }
+    public func simulatedWalk(startingAt start: Date = .now, speedMPS: Double = 1.4, accuracyM: Double = 5) -> [LocationFix] {
+        let outdoors = legs.filter { $0.mode == .outdoor }.flatMap { Array($0.edgeOccurrences) }
+        let line = outdoors.flatMap { geometry[$0].points }
         var fixes: [LocationFix] = []
         var travelled = 0.0, nextFixAt = 0.0
         for (a, b) in zip(line, line.dropFirst()) {

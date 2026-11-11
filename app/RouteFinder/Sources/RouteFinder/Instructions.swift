@@ -25,9 +25,9 @@ public struct RouteInstruction: Sendable, Hashable {
     public let landmark: Room?
 }
 
-public enum InstructionSynthesizer {
+extension RoutePath {
     /// `destination` names a suite member, which shares its parent's node; otherwise the room at the last node is named.
-    public static func instructions(for route: RoutePath, in graph: MapGraph, destination: Room? = nil) -> [RouteInstruction] {
+    public func instructions(in graph: MapGraph, destination: Room? = nil) -> [RouteInstruction] {
         let edges = Dictionary(uniqueKeysWithValues: graph.edges.map { ($0.edgeID, $0) })
         let nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.nodeID, $0) })
         let floors = Dictionary(uniqueKeysWithValues: graph.floors.map { ($0.floorID, $0) })
@@ -72,7 +72,7 @@ public enum InstructionSynthesizer {
         func leaving(_ old: Floor?) -> String { "Leave \(old.map { buildingName($0.buildingID) } ?? "the building")" }
 
         func step(_ index: Int, _ edge: Edge) -> (InstructionKind, String)? {
-            let (from, to) = (route.nodeIDs[index], route.nodeIDs[index + 1])
+            let (from, to) = (nodeIDs[index], nodeIDs[index + 1])
             let (old, new) = (floor(from), floor(to))
             let crossing = old?.buildingID != new?.buildingID
             let door = edge.name.map { " through \($0)" } ?? ""
@@ -99,12 +99,12 @@ public enum InstructionSynthesizer {
             }
         }
         func doorAt(_ index: Int) -> Bool {
-            route.halfEdges.indices.contains(index) && edges[route.halfEdges[index].edgeID]?.transitionType == .entrance
+            halfEdges.indices.contains(index) && edges[halfEdges[index].edgeID]?.transitionType == .entrance
         }
 
         var drafts: [Draft] = []
         var run: [Int] = []
-        func length(_ occurrences: [Int]) -> Int { occurrences.reduce(0) { $0 + route.segmentLengthsMM[$1] } }
+        func length(_ occurrences: [Int]) -> Int { occurrences.reduce(0) { $0 + segmentLengthsMM[$1] } }
         /// A turn's distance is the walk that follows it, so a run after a turn belongs to that turn.
         func flushRun() {
             guard !run.isEmpty else { return }
@@ -112,21 +112,21 @@ public enum InstructionSynthesizer {
                 drafts[last].occurrences += run
                 drafts[last].lengthMM += length(run)
             } else {
-                let outdoors = edges[route.halfEdges[run[0]].edgeID].map { $0.kind == .outdoor || $0.kind == .entranceLink } ?? false
+                let outdoors = edges[halfEdges[run[0]].edgeID].map { $0.kind == .outdoor || $0.kind == .entranceLink } ?? false
                 drafts.append(Draft(kind: .proceed, text: "Continue along the \(outdoors ? "path" : "hallway")",
                                     occurrences: run, lengthMM: length(run)))
             }
             run = []
         }
-        for index in route.halfEdges.indices {
-            let half = route.halfEdges[index]
-            guard let edge = edges[half.edgeID], route.nodeIDs.indices.contains(index + 1) else { continue }
-            let turnKind = index > 0 ? edges[route.halfEdges[index - 1].edgeID].flatMap {
-                turn(at: route.nodeIDs[index], incoming: ($0, route.halfEdges[index - 1].forward), outgoing: (edge, half.forward))
+        for index in halfEdges.indices {
+            let half = halfEdges[index]
+            guard let edge = edges[half.edgeID], nodeIDs.indices.contains(index + 1) else { continue }
+            let turnKind = index > 0 ? edges[halfEdges[index - 1].edgeID].flatMap {
+                turn(at: nodeIDs[index], incoming: ($0, halfEdges[index - 1].forward), outgoing: (edge, half.forward))
             } : nil
             if let (kind, text) = step(index, edge) {
                 flushRun()
-                let lengthMM = route.segmentLengthsMM[index]
+                let lengthMM = segmentLengthsMM[index]
                 // One step per vertical leg: the search may return 1 → 3 → 5 where costs tie with 1 → 5.
                 if kind == .elevator, let last = drafts.indices.last, drafts[last].kind == .elevator {
                     drafts[last].text = text
@@ -138,7 +138,7 @@ public enum InstructionSynthesizer {
             } else if let turnKind {
                 flushRun()
                 drafts.append(Draft(kind: turnKind, text: turnKind.instructionText, occurrences: [index],
-                                    lengthMM: route.segmentLengthsMM[index]))
+                                    lengthMM: segmentLengthsMM[index]))
             } else {
                 run.append(index)
             }
@@ -148,16 +148,16 @@ public enum InstructionSynthesizer {
         func landmark(endingAt nodeID: Int) -> Room? {
             nodes[nodeID].flatMap { node in node.floorID.flatMap { landmarksByFloor[$0] }.flatMap { nearestRoom(to: node, among: $0, nodes: nodes) } }
         }
-        let firstNode = route.nodeIDs.first ?? 0, lastNode = route.nodeIDs.last ?? 0
-        let steps = mergingShortSteps(drafts).map { draft -> RouteInstruction in
-            let end = route.nodeIDs[(draft.occurrences.last ?? -1) + 1]
+        let firstNode = nodeIDs.first ?? 0, lastNode = nodeIDs.last ?? 0
+        let steps = Self.mergingShortSteps(drafts).map { draft -> RouteInstruction in
+            let end = nodeIDs[(draft.occurrences.last ?? -1) + 1]
             let room = landmark(endingAt: end)
             let toward = room.map(\.number).flatMap { number -> String? in
                 draft.kind.isTurn ? " toward room \(number)" : draft.kind == .proceed ? " to room \(number)" : nil
             }
             return RouteInstruction(kind: draft.kind, text: draft.text + (toward ?? ""), edgeOccurrences: draft.occurrences,
                                     distanceM: Int((Double(draft.lengthMM) / 5000).rounded()) * 5,
-                                    timeMS: draft.occurrences.reduce(0) { $0 + route.segmentTimesMS[$1] },
+                                    timeMS: draft.occurrences.reduce(0) { $0 + segmentTimesMS[$1] },
                                     floorLabel: floor(end)?.label, floorID: floor(end)?.floorID, landmark: room)
         }
         let rooms = Dictionary(grouping: graph.directory.rooms, by: \.roomID).compactMapValues(\.first)

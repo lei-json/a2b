@@ -23,7 +23,7 @@ struct RouteScreen: View {
             if model.session == nil, !(model.isPlanning && model.inputs.start != nil) { startPrompt }
             preferencesButton
             Button("Go") { model.go() }
-                .buttonStyle(PanelButtonStyle(height: Layout.routeButtonHeight))
+                .buttonStyle(PanelButtonStyle(height: CGFloat.routeButtonHeight))
                 .disabled(!model.canGo)
         }
         .task(id: model.planRequest) { await model.plan() }
@@ -48,8 +48,8 @@ struct RouteScreen: View {
             .foregroundStyle(.brand)
             .padding(.horizontal, 14)
             .frame(height: 44)
-            .background(.softBrand, in: .rect(cornerRadius: Layout.buttonRadius))
-            .overlay { RoundedRectangle(cornerRadius: Layout.buttonRadius).stroke(Color.brand.opacity(0.35), lineWidth: 1) }
+            .background(.softBrand, in: .rect(cornerRadius: CGFloat.buttonRadius))
+            .overlay { RoundedRectangle(cornerRadius: CGFloat.buttonRadius).stroke(Color.brand.opacity(0.35), lineWidth: 1) }
         }
         .buttonStyle(.plain)
     }
@@ -76,8 +76,8 @@ struct RouteScreen: View {
     @ViewBuilder private var summary: some View {
         if let route = model.session?.activeRoute {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(TripFormat.clock(route.path.metrics.timeMS)).font(.system(size: 40, weight: .bold))
-                Text("\(TripFormat.clock(route.path.metrics.outdoorTimeMS)) outside").font(.subheadline).foregroundStyle(.muted)
+                Text(route.path.metrics.timeMS.clockText).font(.system(size: 40, weight: .bold))
+                Text("\(route.path.metrics.outdoorTimeMS.clockText) outside").font(.subheadline).foregroundStyle(.muted)
             }
         }
     }
@@ -90,7 +90,7 @@ struct RouteScreen: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(isSelected ? .brand : .ink)
                     .frame(maxWidth: .infinity, minHeight: 34)
-                    .background(isSelected ? .softBrand : .controlSurface, in: .rect(cornerRadius: Layout.optionRadius))
+                    .background(isSelected ? .softBrand : .controlSurface, in: .rect(cornerRadius: CGFloat.optionRadius))
             }
         }
         .buttonStyle(.plain)
@@ -114,8 +114,8 @@ struct RouteScreen: View {
         return Button { model.selectOption(option.route.path.pathID) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text(TripFormat.clock(metrics.timeMS)).font(.subheadline.weight(.bold))
-                    Text("\(TripFormat.clock(metrics.outdoorTimeMS)) outside").font(.caption).foregroundStyle(.muted)
+                    Text(metrics.timeMS.clockText).font(.subheadline.weight(.bold))
+                    Text("\(metrics.outdoorTimeMS.clockText) outside").font(.caption).foregroundStyle(.muted)
                     Spacer()
                 }
                 if let explanation = option.explanation {
@@ -127,20 +127,24 @@ struct RouteScreen: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isSelected ? .softBrand : .white, in: .rect(cornerRadius: Layout.optionRadius))
+            .background(isSelected ? .softBrand : .white, in: .rect(cornerRadius: CGFloat.optionRadius))
             .overlay {
-                RoundedRectangle(cornerRadius: Layout.optionRadius).stroke(isSelected ? .brand : .line, lineWidth: 1)
+                RoundedRectangle(cornerRadius: CGFloat.optionRadius).stroke(isSelected ? .brand : .line, lineWidth: 1)
             }
         }
         .buttonStyle(.plain)
     }
 
     private var startPrompt: some View {
-        HStack {
-            Text(model.startPrompt ?? "").font(.footnote).foregroundStyle(.muted)
-            Spacer()
-            Button(model.inputs.start == nil && model.startStatus == .finding ? "Choose a start" : "Change start") { search = .start }
+        TimelineView(.explicit([model.findingDeadline])) { timeline in
+            HStack {
+                Text(model.startPrompt(at: timeline.date) ?? "").font(.footnote).foregroundStyle(.muted)
+                Spacer()
+                Button(model.inputs.start == nil && model.startStatus(at: timeline.date) == .finding ? "Choose a start" : "Change start") {
+                    search = .start
+                }
                 .font(.footnote.weight(.semibold))
+            }
         }
     }
 }

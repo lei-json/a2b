@@ -18,31 +18,33 @@ struct HomeScreen: View {
                     Spacer()
                 }
                 .padding(.horizontal, 14)
-                .frame(height: Layout.routeButtonHeight)
-                .background(.controlSurface, in: .rect(cornerRadius: Layout.buttonRadius))
+                .frame(height: CGFloat.routeButtonHeight)
+                .background(.controlSurface, in: .rect(cornerRadius: CGFloat.buttonRadius))
             }
             .buttonStyle(.plain)
             startRow
         }
     }
 
-    @ViewBuilder private var startRow: some View {
-        switch model.startStatus {
-        case .finding, .unchosen:
-            Text("Finding your location").font(.footnote).foregroundStyle(.muted)
-        case .chosen:
-            Button { search = .start } label: {
-                HStack(spacing: 4) {
-                    Text("From").foregroundStyle(.muted)
-                    Text(model.inputs.start?.name ?? "Current location").foregroundStyle(.brand)
+    private var startRow: some View {
+        TimelineView(.explicit([model.findingDeadline])) { timeline in
+            switch model.startStatus(at: timeline.date) {
+            case .finding, .unchosen:
+                Text("Finding your location").font(.footnote).foregroundStyle(.muted)
+            case .chosen:
+                Button { search = .start } label: {
+                    HStack(spacing: 4) {
+                        Text("From").foregroundStyle(.muted)
+                        Text(model.inputs.start?.name ?? "Current location").foregroundStyle(.brand)
+                    }
+                    .font(.footnote.weight(.medium))
                 }
-                .font(.footnote.weight(.medium))
+                .buttonStyle(.plain)
+            case .chooseRoom(let reason):
+                if let reason { Text(reason).font(.footnote).foregroundStyle(.warning) }
+                Button("Choose a room") { search = .start }
+                    .font(.footnote.weight(.semibold))
             }
-            .buttonStyle(.plain)
-        case .chooseRoom(let reason):
-            if let reason { Text(reason).font(.footnote).foregroundStyle(.warning) }
-            Button("Choose a room") { search = .start }
-                .font(.footnote.weight(.semibold))
         }
     }
 }
@@ -86,8 +88,8 @@ struct SearchSheet: View {
                     .onSubmit { if results.count == 1 { pick(results[0]) } }
                     .padding(.horizontal, 14)
                     .frame(height: 44)
-                    .background(.controlSurface, in: .rect(cornerRadius: Layout.buttonRadius))
-                    .padding(.horizontal, Layout.screenMargin)
+                    .background(.controlSurface, in: .rect(cornerRadius: CGFloat.buttonRadius))
+                    .padding(.horizontal, CGFloat.screenMargin)
                     .padding(.bottom, 8)
             }
             .navigationTitle(mode == .destination ? "Where to?" : "Starting point")
@@ -153,7 +155,7 @@ struct StartScreen: View {
             }
             .padding(.horizontal, 14)
             .frame(minHeight: 64)
-            .background(.controlSurface, in: .rect(cornerRadius: Layout.buttonRadius))
+            .background(.controlSurface, in: .rect(cornerRadius: CGFloat.buttonRadius))
         }
         .buttonStyle(.plain)
     }
@@ -168,7 +170,7 @@ struct ArrivalScreen: View {
             Text("You've arrived").font(.system(size: 30, weight: .bold)).foregroundStyle(.success)
             Text(model.inputs.destination?.name ?? "").font(.system(size: 17, weight: .semibold))
             Button("Finish trip") { model.finishTrip() }
-                .buttonStyle(PanelButtonStyle(height: Layout.routeButtonHeight))
+                .buttonStyle(PanelButtonStyle(height: CGFloat.routeButtonHeight))
             Button("Not here? Continue directions") { model.undoArrival() }
                 .buttonStyle(PanelButtonStyle(isPrimary: false))
         }

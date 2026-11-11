@@ -242,7 +242,8 @@ public struct RouteSearch: Sendable {
     /// At most 6 searches, one after another in a fixed order, so a phone and CI always produce the same alternatives.
     /// A request the baseline could not route has no alternatives either.
     public func alternativeRoutes(from origin: Endpoint, to destination: Endpoint, constraints: Constraints,
-                                  baseline: RoutePath, request: AlternativeRequest) -> Alternatives {
+                                  baseline: RoutePath, request: AlternativeRequest,
+                                  deadline: ContinuousClock.Instant? = nil) -> Alternatives {
         guard case .trip(let trip, let context) = resolve(origin, destination, constraints) else {
             return Alternatives(paths: [], baselineLabels: [])
         }
@@ -262,7 +263,8 @@ public struct RouteSearch: Sendable {
 
         let requested = [request.allIndoor, request.excludeStairs, request.mostlyOutdoor]
         // Between searches is the only place ranking's budget can stop this: one search isn't interruptible, and is short.
-        for (label, wanted) in zip(SearchLabel.targeted, requested) where wanted && !Task.isCancelled {
+        func isStopped() -> Bool { Task.isCancelled || deadline.map { ContinuousClock.now >= $0 } ?? false }
+        for (label, wanted) in zip(SearchLabel.targeted, requested) where wanted && !isStopped() {
             let profile = CostProfile(label, originBuilding: context.originBuilding,
                                       destinationBuilding: context.destinationBuilding)
             if let halves = search(trip, trip.filter, profile) { _ = keep(makePath(trip, halves, label: label)) }
@@ -275,7 +277,7 @@ public struct RouteSearch: Sendable {
             let profile = CostProfile(label: .penalty(round),
                                       penalty: uses.map { CostProfile.penaltyThousandths[min($0, 3)] })
             // Penalties never remove an edge, so a round finds a path whenever the baseline exists.
-            guard !Task.isCancelled, let halves = search(trip, trip.filter, profile),
+            guard !isStopped(), let halves = search(trip, trip.filter, profile),
                   // A repeat adds no penalty, so the next round would only find the same path again.
                   keep(makePath(trip, halves, label: profile.label)) else { break }
             count(halves.map(\.edge))

@@ -30,6 +30,8 @@ struct RootView: View {
     @State private var search: SearchMode?
     @State private var panelHeight: CGFloat = 0
     @State private var bannerHeight: CGFloat = 0
+    @State private var layoutSize = CGSize.zero
+    @State private var safeArea = EdgeInsets()
     /// Set while the user has pinched or dragged the map; nil follows the trip. Cleared when the framing changes, so a
     /// new step or screen recentres the way navigation apps do.
     @State private var manualCamera: MapCamera?
@@ -38,50 +40,70 @@ struct RootView: View {
     @State private var lastTranslation = CGSize.zero
 
     var body: some View {
-        GeometryReader { geometry in
-            let insets = geometry.safeAreaInsets
-            let viewport = CGSize(width: geometry.size.width + insets.leading + insets.trailing,
-                                  height: geometry.size.height + insets.top + insets.bottom)
-            let top = insets.top + (model.screen == .navigate ? bannerHeight + 8 : 8)
-            let bottom = insets.bottom + panelHeight + 24
-            let visible = CGRect(x: 0, y: top, width: viewport.width, height: max(viewport.height - top - bottom, 1))
-            ZStack(alignment: .bottom) {
-                map(viewport: viewport, visible: visible)
-                    .ignoresSafeArea()
-                    .onTapGesture { model.clearMessage() }
-                if manualCamera != nil {
-                    Button("Recenter", systemImage: "location.fill") { manualCamera = nil }
-                        .labelStyle(.iconOnly)
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 44, height: 44)
-                        .background(.white, in: Circle())
-                        .shadow(color: .black.opacity(0.15), radius: 6, y: 1)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.trailing, Layout.screenMargin)
-                        .padding(.bottom, panelHeight + 28)
-                }
-                // A SwiftUI overlay above the panel, so the licence text stays visible.
-                Text(BundledMap.attribution)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.muted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.white.opacity(0.8), in: Capsule())
-                    .padding(.bottom, panelHeight + 4)
-                screen
+        layers
+            .tint(Color.brand)
+            .foregroundStyle(Color.ink)
+            .sheet(item: $search) { (mode: SearchMode) in
+                SearchSheet(model: model, mode: mode)
             }
+            .task { model.beginLocating() }
+            .onChange(of: framingKey) { manualCamera = nil }
+            .onChange(of: model.screen) { _, screen in
+                // The outdoor part has no taps, and a locked phone would stop GPS.
+                UIApplication.shared.isIdleTimerDisabled = screen == .navigate || screen == .arrival
+            }
+    }
+
+    /// The map under the controls and the current screen, with the measurements its camera needs.
+    private var layers: some View {
+        // A ZStack, not an overlay on the map: overlay content gets no safe-area insets, so the panel's background
+        // couldn't reach the bottom edge, and the map has to sit under the panel to draw the route behind it.
+        ZStack(alignment: .bottom) {
+            mapLayer
+            controls
         }
-        .tint(Color.brand)
-        .foregroundStyle(Color.ink)
-        .sheet(item: $search) { (mode: SearchMode) in
-            SearchSheet(model: model, mode: mode)
+        // Full size before the map is drawn, so the first measurement is the screen rather than the panel.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The camera fits the route to the whole screen, safe areas included, so it needs both measurements.
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { layoutSize = $0 }
+        .onGeometryChange(for: EdgeInsets.self, of: { $0.safeAreaInsets }) { safeArea = $0 }
+    }
+
+    /// Not drawn until the first layout, or the camera would animate in from a zero-sized fit.
+    @ViewBuilder private var mapLayer: some View {
+        if layoutSize != .zero {
+            let viewport = CGSize(width: layoutSize.width + safeArea.leading + safeArea.trailing,
+                                  height: layoutSize.height + safeArea.top + safeArea.bottom)
+            let top = safeArea.top + (model.screen == .navigate ? bannerHeight + 8 : 8)
+            let bottom = safeArea.bottom + panelHeight + 24
+            let visible = CGRect(x: 0, y: top, width: viewport.width, height: max(viewport.height - top - bottom, 1))
+            map(viewport: viewport, visible: visible)
+                .ignoresSafeArea()
+                .onTapGesture { model.clearMessage() }
         }
-        .task { model.beginLocating() }
-        .onChange(of: framingKey) { manualCamera = nil }
-        .onChange(of: model.screen) { _, screen in
-            // The outdoor part has no taps, and a locked phone would stop GPS.
-            UIApplication.shared.isIdleTimerDisabled = screen == .navigate || screen == .arrival
+    }
+
+    @ViewBuilder private var controls: some View {
+        if manualCamera != nil {
+            Button("Recenter", systemImage: "location.fill") { manualCamera = nil }
+                .labelStyle(.iconOnly)
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .background(.white, in: Circle())
+                .shadow(color: .black.opacity(0.15), radius: 6, y: 1)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, CGFloat.screenMargin)
+                .padding(.bottom, panelHeight + 28)
         }
+        // A SwiftUI overlay above the panel, so the licence text stays visible.
+        Text(MapGraph.attribution)
+            .font(.system(size: 9))
+            .foregroundStyle(.muted)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.white.opacity(0.8), in: Capsule())
+            .padding(.bottom, panelHeight + 4)
+        screen
     }
 
     @ViewBuilder private var screen: some View {

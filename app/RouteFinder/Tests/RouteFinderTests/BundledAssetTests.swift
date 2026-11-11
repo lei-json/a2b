@@ -5,15 +5,15 @@ import Testing
 
 /// Compares content checksums rather than file bytes, because a build stamps its own package version.
 @Test func theBundledMapMatchesAFreshBuild() throws {
-    let bundled = try BundledMap.load().get()
+    let bundled = try MapGraph.bundled().get()
     let built = try loadPackage(at: dataURL("A2B_PACKAGE")).get()
     #expect(bundled.checksum == built.checksum, "run app/RouteFinder/sync_map_assets.sh after rebuilding the map")
     let builtPlans = try dataURL("A2B_PACKAGE").deletingLastPathComponent().appending(path: "floorplans")
     for floor in bundled.floors {
-        let url = try #require(BundledMap.floorplanURL(floor))
+        let url = try #require(floor.floorplanURL)
         #expect(try Data(contentsOf: url) == Data(contentsOf: builtPlans.appending(path: floor.floorplanImage)))
     }
-    #expect(!BundledMap.attribution.isEmpty)
+    #expect(!MapGraph.attribution.isEmpty)
 }
 
 @Test func routeGeometryDrawsTheWalkFromASnappedStart() throws {
