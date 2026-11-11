@@ -56,17 +56,16 @@ struct RootView: View {
 
     /// The map under the controls and the current screen, with the measurements its camera needs.
     private var layers: some View {
-        // A ZStack, not an overlay on the map: overlay content gets no safe-area insets, so the panel's background
-        // couldn't reach the bottom edge, and the map has to sit under the panel to draw the route behind it.
-        ZStack(alignment: .bottom) {
-            mapLayer
-            controls
-        }
-        // Full size before the map is drawn, so the first measurement is the screen rather than the panel.
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // The camera fits the route to the whole screen, safe areas included, so it needs both measurements.
-        .onGeometryChange(for: CGSize.self, of: { $0.size }) { layoutSize = $0 }
-        .onGeometryChange(for: EdgeInsets.self, of: { $0.safeAreaInsets }) { safeArea = $0 }
+        // The screen stays the primary view so its panel keeps the safe-area insets; the controls and map draw behind it.
+        screen
+            // Full size before the map is drawn, so the first measurement is the screen rather than the panel.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .background(alignment: .bottom) { recenterButton }
+            .background(alignment: .bottom) { attribution }
+            .background { mapLayer }
+            // The camera fits the route to the whole screen, safe areas included, so it needs both measurements.
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { layoutSize = $0 }
+            .onGeometryChange(for: EdgeInsets.self, of: { $0.safeAreaInsets }) { safeArea = $0 }
     }
 
     /// Not drawn until the first layout, or the camera would animate in from a zero-sized fit.
@@ -83,7 +82,7 @@ struct RootView: View {
         }
     }
 
-    @ViewBuilder private var controls: some View {
+    @ViewBuilder private var recenterButton: some View {
         if manualCamera != nil {
             Button("Recenter", systemImage: "location.fill") { manualCamera = nil }
                 .labelStyle(.iconOnly)
@@ -95,6 +94,9 @@ struct RootView: View {
                 .padding(.trailing, CGFloat.screenMargin)
                 .padding(.bottom, panelHeight + 28)
         }
+    }
+
+    private var attribution: some View {
         // A SwiftUI overlay above the panel, so the licence text stays visible.
         Text(MapGraph.attribution)
             .font(.system(size: 9))
@@ -103,7 +105,6 @@ struct RootView: View {
             .padding(.vertical, 2)
             .background(Color.white.opacity(0.8), in: Capsule())
             .padding(.bottom, panelHeight + 4)
-        screen
     }
 
     @ViewBuilder private var screen: some View {
