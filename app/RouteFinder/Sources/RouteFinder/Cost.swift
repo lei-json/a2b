@@ -109,7 +109,7 @@ struct CostProfile: Sendable {
         case .mostlyOutdoor:
             let endpointBuildings = Set([originBuilding, destinationBuilding].compactMap { $0 })
             self.init(label: label, endpointBuildings: endpointBuildings, restrictedBuildings: endpointBuildings,
-                      surcharge: [.connector: 60000])
+                      surcharge: [.connector: 60000])   //TODO: Fix this. Indoor connectors shouldn't add cost
         case .excludeStairs: self.init(label: label, excludedKinds: [.stair])
         case .standard, .penalty: self = .standard
         }
