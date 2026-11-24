@@ -1,8 +1,8 @@
 # VCN-A1 BBB and EECS Graph Construction (plus the remaining GGBL and Dow floors): Implementation Proposal
 
-Second draft · Nov 24, 2026 · @James
+Third draft · Nov 24, 2026 · @James
 
-> **Changes from the first draft.** Confirmed: BBB joins Dow at Dow 1–BBB 1, the 12 new floors match the PNGs, and GGBL 2–EECS 3 is a fourth join. `GGBL1-EECS2` and `GGBL2-EECS3` are believed to involve a level change, handled in 3.4. BBB's levels, the order and the connector-id defaults follow from that.
+> **Changes from the first draft.** Confirmed: BBB joins Dow at Dow 1–BBB 1, the 12 new floors match the PNGs, and GGBL 2–EECS 3 is a fourth join. `GGBL1-EECS2` and `GGBL2-EECS3` change only the floor label (flat, 3.4). `DOW1-BBB1` is the enclosed passage already drawn in `OUTDOOR.gpkg` (3.5). BBB's levels, the order and the connector-id defaults follow from that.
 
 ## 1. Scope and definition of done
 
@@ -71,10 +71,8 @@ Rows without a floor file are ignored, so all of them can go in on day one. No f
 
 ### 3.2 Site walk (before tracing; about 2 h)
 
-- [ ] The Dow 1–BBB 1 doorway's exact position, and whether it has steps (a doorway, as the touching outlines suggest, not a corridor)
-- [ ] Any join beyond the four known (`DOW2-GGBL1`, `GGBL1-EECS2`, `GGBL2-EECS3`, `DOW1-BBB1`). A second doorway between the same two floors gets the suffix `-B`
-- [ ] `GGBL1-EECS2` and `GGBL2-EECS3`: how the heights meet (flat, steps, ramp, or a half-storey or more), and where the steps or ramp are (section 3.4)
-- [ ] The covered passage between BBB and Dow: enclosed corridor or open air (section 3.5)
+- [ ] The BBB–Dow passage (3.5): the Dow doorway's position, each outer door, and where the steps on its south side are
+- [ ] Any join beyond the four known (`DOW2-GGBL1`, `GGBL1-EECS2`, `GGBL2-EECS3`, `DOW1-BBB1`). One between two different levels is allowed by 4.2.8 but rejected by R10, so report it first. A second doorway between the same two floors gets the suffix `-B`
 - [ ] Posted floor label of every floor; Dow 1's street-level entrance
 - [ ] Every public exterior door: side of the building, step-free or not, exit-only or not
 - [ ] Every public stair and elevator: which floors it opens onto, doors that lock from the stair side (`no_reentry`)
@@ -89,7 +87,7 @@ A new floor must touch the network already built, or R18 rejects it. In this ord
 |---|---|---|---|
 | 1 | EECS 2 | `GGBL1-EECS2` | 2 |
 | 2 | Dow 1 | Dow 2 stairs and elevators. Add its `DOW1-BBB1` point now; it waits with W-deferred (D12) | 1 |
-| 3 | BBB 1 | `DOW1-BBB1` | 1 |
+| 3 | BBB 1 | `DOW1-BBB1`, with its entrances and the passage moved indoors (3.5) | 1 |
 | 4 | Dow 3 | Dow 2 stairs and elevators | 3 |
 | 5 | BBB 2, 3, 4 | BBB stairs and elevators | 2, 3, 4 |
 | 6 | EECS 1, 3, 4 | EECS stairs and elevators. EECS 3's `GGBL2-EECS3` point waits with W-deferred | 1, 3, 4 |
@@ -99,31 +97,31 @@ If time runs out, stop after any row: what is traced still ships. Rows 1–3 con
 
 **Branching.** One tracer per floor file, claimed first. `OUTDOOR.gpkg` and `a2b_tracing.qgz` are binary and have one editor each, the Map lead; everyone else runs `git restore map/a2b_tracing.qgz` before committing. Close QGIS before every commit and build. An empty floor file fails R1, so create each one when its tracing starts and commit it when it validates.
 
-### 3.4 Joins with a level change (`GGBL1-EECS2`, `GGBL2-EECS3`)
+### 3.4 `GGBL1-EECS2` and `GGBL2-EECS3`
 
-A floor's *label* and its *level* are different things. Both joins connect floors whose labels differ by one; the planned `floors.csv` puts each pair on one level (2 and 3), so R10 passes. What to do depends on what the walk finds:
+Both are flat: the floor *label* changes but the *level* does not, as at `DOW2-GGBL1`. Each pair shares a level (2 and 3), R10 passes, the connectors are `step_free = yes` (as `GGBL_1`'s existing point says), and no code changes. Tested on a copy of the real map: both build as doorways.
 
-| On site | Trace | Code change |
-|---|---|---|
-| **Flat:** only the label changes, as at `DOW2-GGBL1` | As planned | None |
-| **A few steps or a ramp** at the join | Same level on both sides. The steps (or a ramp steeper than 1:12) are a short hallway piece with `step_free = no`, on the side of the door where they are (D4, D13). The connector's own `step_free` is `no` only if the step is at the threshold. `GGBL_1`'s existing point says `yes`: correct it if that is wrong. Keep the piece at its true length even if it passes 2 m and warns (W-barrier) | None |
-| **A half-storey or more** | Set EECS's true levels (2.5, 3.5, …) | Yes: 4.2.8 allows it but R10 rejects it |
+### 3.5 `DOW1-BBB1`: the enclosed passage
 
-Tested on a copy of the real map: `GGBL2-EECS3` builds with both floors on level 3; a 1.8 m flight on EECS 2's stub builds and marks only that edge not step-free; EECS 3 at 3.5 is rejected with R10.
+The passage is inside BBB's outline, against Dow's wall. It is enclosed, but `OUTDOOR.gpkg` holds it as six covered outdoor lines from OSM: 120, 133 and 141–144. Left there, routes would count an indoor walk as outdoors. Move it indoors:
 
-**Plan on the first two rows.** If it turns out to be the third, remove R10 (`align.connector_pairs`) and its test, and settle three things first: which side's level `connectors.level` stores, how a level-changing crossing is costed (a connector edge costs only its length today), and what the step text says (`Instructions.swift:67` drops "the same level as" by itself). That needs B and D.
+1. **Trace it in `BBB_1`, not `DOW_1`,** as ordinary `corridor` hallways. Its outer doors are on BBB's outline but 4–8 m from Dow's, so R23 would reject them as Dow entrances. Never use `kind = connector` (R15).
+2. **The doorway is at Dow's wall,** near `276110.97, 4685859.64` (where line 144 ends). Take the exact spot from Dow 1's `_full.tif`. One `DOW1-BBB1` point per building, as in 6.6.
+3. **Outer doors.** Trace each public door as an entrance. The OSM lines suggest three:
 
-### 3.5 The covered passage between BBB and Dow
+   | Suggested id | Outline crossing | Outdoor line that continues outside |
+   |---|---|---|
+   | `BBB-E-NORTH-1` | `276105.025, 4685871.182` | 134 |
+   | `BBB-E-NORTH-2` | `276107.581, 4685871.089` | 132 |
+   | `BBB-E-SOUTH-1` | `276105.060, 4685845.136` | 119 |
 
-`OUTDOOR.gpkg` already holds six covered OSM lines inside BBB's outline, next to the wall it shares with Dow: 141 and 142 come in from the north, 120 is the spine, 133 is a covered flight to the south, and 143 and 144 run from it to BBB and to Dow's wall (`276111, 4685860`), about 10 m apart. They will raise W-inside once BBB's footprint is added. `DOW1-BBB1` may be exactly this passage, so decide on site:
+   Place the entrance at the real door, then move that outdoor line's end onto it with the Vertex Tool (section 7.4 settings).
+4. **Line 133 is marked not step-free** for its whole 13 m. Find the actual steps: trace only those as a short `step_free = no` piece (D13). If they are really a stair between two floors, use a `vertical` link instead.
+5. **Delete the six outdoor lines in the same commit** as `BBB_1` and the entrances.
 
-| On site | Trace |
-|---|---|
-| **Enclosed** | BBB 1 hallways (it lies inside BBB's outline), with the `DOW1-BBB1` doorway at Dow's wall. Delete the outdoor lines it replaces, or routes would count an indoor walk as outdoors; keep the parts outside the doors as entrance lines |
-| **Covered but open air** | Keep the outdoor lines and trace an entrance on each building. Then it is **not** an indoor connector: without another join, BBB cannot be reached indoors, and done-when 3 must change |
-| **A separate doorway exists as well** | Keep the passage as outdoor, and trace the doorway as `DOW1-BBB1` |
+**Tested on a copy of the real map:** deleting the six lines leaves today's package building. With them redrawn as BBB 1 hallways, the three entrances above and the Dow doorway, the full build passes, the doorway gap is accepted and the BBB W-inside warnings are gone.
 
-Never trace it as a `kind = connector` line: R15 rejects those.
+**Routes that change on purpose:** walking north–south through the passage now passes two doors (10 s each) and counts as indoors. It is also no longer available to outdoor-only searches.
 
 ## 4. Defaults
 
@@ -379,7 +377,7 @@ Do 7.1–7.2 before the first BBB or EECS entrance. If CX-A2's campus-wide impor
 
 1. In `osm_buildings` select BBB and EECS. **Vector ▸ Geometry Tools ▸ Multipart to Singleparts** on the selection, then copy and paste into `OUTDOOR — footprints`. Set `building_code` to `BBB` and `EECS`. Neither has holes. A footprint with no floor file is ignored, so this is safe early.
 2. `OUTDOOR — hallways` ▸ Properties ▸ Attributes Form ▸ Default value: building `'OUTDOOR'`, floor_label `'OUT'`, kind `'outdoor'`, access `'public'`. **No default for covered or step_free** (4.2.11 requires the walk to fill them). Save the project.
-3. Outdoor line 84 runs 5.5 m into EECS's outline and lines 120, 133 and 141–144 into BBB's; they will warn (W-inside). Check 84 on site; the others are section 3.5.
+3. Outdoor line 84 runs 5.5 m into EECS's outline and lines 120, 133 and 141–144 into BBB's; they warn (W-inside). Check 84 on site; the BBB warnings go away when the passage moves indoors (3.5).
 
 ### 7.2 Import only the new ring
 
@@ -456,7 +454,6 @@ No suite file is in the repo yet (S18 and M11 own the runner). VCN-A1 supplies t
 
 ## 11. Open questions
 
-1. Is the Dow 1–BBB 1 join enclosed, and is it the covered passage (3.5)? Blocks row 3 and done-when 3.
-2. How do the heights meet at `GGBL1-EECS2` and `GGBL2-EECS3` (3.4)? Only a half-storey or more needs code, and it would change EECS's levels.
-3. Building nicknames: is "CSE" used for BBB?
-4. Who takes which floors, and who reviews?
+1. Are the passage's south steps a few steps or a full stair (3.5)?
+2. Building nicknames: is "CSE" used for BBB?
+3. Who takes which floors, and who reviews?
