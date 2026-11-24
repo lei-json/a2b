@@ -1,8 +1,30 @@
 # VCN-A1 BBB and EECS Graph Construction (plus the remaining GGBL and Dow floors): Implementation Proposal
 
-Fourth draft · Nov 24, 2026 · @James
+Fifth draft · Nov 24, 2026 · @James
 
 > **Changes from the first draft.** Confirmed: BBB joins Dow at Dow 1–BBB 1, the 12 new floors match the PNGs, and GGBL 2–EECS 3 is a fourth join. `GGBL1-EECS2` is flat; `GGBL2-EECS3` has a ramp but keeps level 3 for now (3.4). The BBB join is confirmed on BBB 1, with none on BBB 2. `DOW1-BBB1` is the enclosed passage already drawn in `OUTDOOR.gpkg` (3.5). BBB's levels, the order and the connector-id defaults follow from that.
+
+## 0. Status and what to do next
+
+**Done (Nov 24).** The QGIS project holds all 12 new floors: layers, form defaults, room labels and the 1 m warning ring. The CSV rows, BBB and EECS footprints and OUTDOOR form defaults are in. Every floor has control points and a georeferenced, clipped image. No new floor is traced yet.
+
+Work down this list. Each step names its section.
+
+- [ ] **1. Reset snapping (2 min).** QGIS closed: `conda run -n a2b python tools/qgis/project.py focus EECS 2`. The saved project still snaps to `osm_buildings`.
+- [ ] **2. Fix the project's images (5 min).** Remove `EECS_2_full` (it points at `map/plans/raw/`) and `BBB_3_full`. Add `EECS_2.tif` and `EECS_2_full.tif` from `map/plans/warped/` (6.3).
+- [ ] **3. Form test (5 min, 6.2).** A wrong form is easy to fix while all 12 floors are empty.
+- [ ] **4. Trace EECS 2 (6.5–6.8):** hallways, then the connector at `276212.362, 4685872.052`, landings in `vertical_draft`, rooms. No entrances yet.
+- [ ] **5. `validate`, `build`, second-person review, commit (6.10).** Its `GGBL1-EECS2` point clears R5.
+- [ ] **6. Site walk (3.2).** Needed before BBB 1 (the passage) and EECS 3 (the ramp's slope).
+- [ ] **7. Outdoor import and on-foot review (7.2–7.3).** Needed before the first EECS, BBB or Dow 1 entrance.
+- [ ] **8. App: draw one level at a time (9).** Needed before Dow 1 merges to master.
+- [ ] **9. Decide on BBB 3's points** before tracing any BBB floor: they are rotated 0.7° from OpenStreetMap's walls, up to about 0.5 m at the edges. Redoing them means regenerating all four BBB images.
+- [ ] **10. Dow 1 (6.7 moves Dow 2's drafts), then BBB 1 with the passage (3.5).** All four buildings are then joined.
+- [ ] **11. Dow 3, BBB 2–4, EECS 1, 3, 4, GGBL 2, 3,** in the order of 3.3, each with `project.py focus <BUILDING> <label>` first.
+- [ ] **12. Entrances and their outdoor lines** for every traced floor (6.9, 7.4).
+- [ ] **13. Converter and test changes (8),** then the app and Swift test changes (9) and route test rows (10).
+
+**Not committed on purpose:** `EECS_2.gpkg`, until it validates (an empty floor fails R1 and R5). On another clone, `project.py setup` then `focus EECS 2` recreates it. `map/plans/raw/` holds only floorplan PNGs; QGIS's autosaved `.points` and `_full.tif` there stay out.
 
 ## 1. Scope and definition of done
 
@@ -29,13 +51,13 @@ VCN-A1 adds BBB, EECS and every remaining in-scope floor of GGBL and Dow to the 
 | Dow and GGBL were georeferenced with **Helmert**: recomputing it reproduces the stored residuals exactly (Dow 0.36–0.73 m, GGBL 0.55–0.92 m). Polynomial 1 would give 0.22–0.28 m | New Dow and GGBL floors must use Helmert too, or they will sit up to 0.9 m off the floors already traced |
 | The clip to the OSM outline cut off the west end of Dow 2 (stair 2S04, restroom 2090T), which the plan draws about 3 m inside BBB's outline | Trace anything on a shared wall, above all the BBB doorway, against the unclipped `_full.tif` |
 | `_TEMPLATE.gpkg` defaults are stale: `connector_id = 'DOW2-GGBL1'`, `space_type = 'classroom'`, `entrance_class = 'main'`, `entry = 'open'`, some of them required | `new_floor.py` fixes each copy (section 4) |
-| `floors.csv` and `buildings.csv` have no newline at the end | Add one before appending, or the first new row joins the last line |
+| `floors.csv` and `buildings.csv` had no newline at the end | Fixed when the rows were added |
 | `ACCEPTED_BUILDING_NAMES` (`write.py`) lists only DOW and GGBL | Without BBB and EECS entries, "BBB 1670" finds nothing. A test build gave EECS 2311 the bare alias `2311` only |
 | `MapCanvas` draws every floorplan at once; `TripModel.swift:209` offers only GG Brown as a building | The app breaks visually as soon as two floors stack. Section 9 must land with the first stacked floor |
 
 **Tested compatibility.** On a scratch copy of the real map, `new_floor.py` plus a few features produced: EECS 2 joined at the doorway (full build passes, `join_type = doorway`, level 2), and Dow 3 joined by stair 1 and elevator 2 promoted from the drafts (full build passes, elevator step-free, stair not). The expected failures also fired: R5 (no EECS connector point), R23 (no footprint), R22 (entrance with no outdoor line), R6 (lone landing), R1 (empty floor file), R18 (floor not linked).
 
-**Not tested:** the stamped forms inside QGIS. This laptop's Application Control policy blocks PyQGIS, so section 6.2 starts with a 5-minute smoke test. The same policy may block the QuickOSM plugin (fallback in section 7.2).
+**Not tested:** the stamped forms on screen. This laptop's Application Control policy blocks PyQGIS, so 6.2 is a 5-minute form test. QGIS's `qgis_process` opens the generated project and finds its layers. The policy may also block the QuickOSM plugin (fallback in 7.2).
 
 ## 3. Floors, levels and order
 
@@ -43,7 +65,7 @@ VCN-A1 adds BBB, EECS and every remaining in-scope floor of GGBL and Dow to the 
 
 BBB 1–4, Dow 1–3, GGBL 1–3 and EECS 1–4: 14 floors, 12 of them new (confirmed against the PNGs).
 
-Levels follow from the joins: Dow 2 = GGBL 1 = EECS 2 = level 2, and Dow 1 = BBB 1 = level 1. Append to `map/floors.csv` after adding the missing newline. 4.0 m is the same placeholder height as today.
+Levels follow from the joins: Dow 2 = GGBL 1 = EECS 2 = level 2, and Dow 1 = BBB 1 = level 1. These rows are in `map/floors.csv`. 4.0 m is the same placeholder height as before.
 
 ```csv
 DOW,1,1,4.0,DOW_1.png,doorway join to BBB 1 (DOW1-BBB1)
@@ -60,14 +82,14 @@ BBB,3,3,4.0,BBB_3.png,
 BBB,4,4,4.0,BBB_4.png,
 ```
 
-These assume one level per floor label, with no mezzanine or split-level floor. `map/buildings.csv` gains:
+These assume one level per floor label, with no mezzanine or split-level floor. `map/buildings.csv` has gained:
 
 ```csv
 BBB,Bob and Betty Beyster Building
 EECS,Electrical Engineering and Computer Science Building
 ```
 
-Rows without a floor file are ignored, so all of them can go in on day one. No floor in scope sits below level 1, so the Oct 26 renumbering worry (4.11) goes away once the walk confirms that Dow 1, BBB 1 or EECS 1 has a street-level entrance (4.2.8).
+Rows without a floor file are ignored. No floor in scope sits below level 1, so the Oct 26 renumbering worry (4.11) goes away once the walk confirms that Dow 1, BBB 1 or EECS 1 has a street-level entrance (4.2.8).
 
 ### 3.2 Site walk (before tracing; about 2 h)
 
@@ -96,7 +118,7 @@ A new floor must touch the network already built, or R18 rejects it. In this ord
 
 If time runs out, stop after any row: what is traced still ships. Rows 1–3 connect all four buildings, so they come first. Rough estimate: 2–4 h per floor plus 30–60 min to georeference, and half a day outdoors. That is tight against the Dec 4 feature-complete target, so split floors across the team.
 
-**Branching.** One tracer per floor file, claimed first. `OUTDOOR.gpkg` and `a2b_tracing.qgz` are binary and have one editor each, the Map lead; everyone else runs `git restore map/a2b_tracing.qgz` before committing. Close QGIS before every commit and build. An empty floor file fails R1, so create each one when its tracing starts and commit it when it validates.
+**Branching.** One tracer per floor file, claimed first. `OUTDOOR.gpkg` and `a2b_tracing.qgz` are binary and have one editor each, the Map lead; everyone else runs `git restore map/a2b_tracing.qgz` before committing. Close QGIS before every commit and build. An empty floor file fails R1, so untraced floors wait in `map/gpkg/untraced/`, which the build does not read; `focus` moves one into `map/gpkg/`. Commit that move only when the floor validates.
 
 ### 3.4 `GGBL1-EECS2` and `GGBL2-EECS3`
 
@@ -149,88 +171,16 @@ Hidden because D11 leaves them untraced or they never change on a floor: buildin
 
 **One change to the old conventions:** "Reuse last entered value" was on for access and kind. It is now off, because a carried-over value beats the default: one private corridor would silently make every later one private.
 
-### 4.2 `tools/qgis/new_floor.py`
+### 4.2 The scripts in `tools/qgis/`
 
-Doing this by hand is six Attributes Form dialogs per floor. This script copies the template and edits the copy's saved styles. It needs only the Python standard library, refuses to overwrite a file, and never touches `_TEMPLATE.gpkg`, `DOW_2` or `GGBL_1`.
+Run them from the repo in WSL, with QGIS closed (`project.py` refuses to run while it is open).
 
-```python
-"""Creates map/gpkg/<BUILDING>_<label>.gpkg from _TEMPLATE.gpkg with that floor's form defaults stamped into its saved
-styles, because setting them by hand is six Attributes Form dialogs per floor. Run with QGIS closed:
-    python3 tools/qgis/new_floor.py BBB 1
-"""
-import shutil
-import sqlite3
-import sys
-import xml.etree.ElementTree as ET
-from contextlib import closing
-from pathlib import Path
+| Command | What it does |
+|---|---|
+| `conda run -n a2b python tools/qgis/project.py setup` | Creates any missing floor file, layer group and footprint, and the OUTDOOR defaults. Safe to rerun |
+| `conda run -n a2b python tools/qgis/project.py focus EECS 2` | Moves the floor into `map/gpkg/`, makes it the only editable and visible floor, and makes its hallways the only snap target (vertex and segment, 0.5 m) |
 
-GPKG = Path(__file__).resolve().parents[2] / "map/gpkg"
-VLINK_KIND = "CASE WHEN \"vlink_id\" LIKE '%-ELEV-%' THEN 'elevator' WHEN \"vlink_id\" LIKE '%-RAMP-%' THEN 'ramp' ELSE 'stair' END"
-VERTICAL = {"kind": VLINK_KIND, "vlink_id": "'{building}-STAIR-'", "access": "'public'", "no_reentry": "'no'"}
-# Every default the tracer should see; a template default not listed here is cleared. An id gets only a stem its own
-# constraint rejects, so a forgotten suffix cannot be saved.
-DEFAULTS = {
-    "hallways": {"access": "'public'", "kind": "'corridor'", "step_free": "'yes'"},
-    "rooms": {},
-    "vertical": VERTICAL,
-    "vertical_draft": VERTICAL,
-    "connectors": {"access": "'public'"},
-    "entrances": {"entrance_id": "'{building}-E-'", "exit_only": "'no'"},
-}
-# The joins confirmed so far, owning side first (4.2.7); other floors get no default, since a wrong id would look valid.
-CONNECTOR_ID = {("EECS", "2"): "GGBL1-EECS2", ("DOW", "1"): "DOW1-BBB1", ("BBB", "1"): "DOW1-BBB1",
-                ("EECS", "3"): "GGBL2-EECS3", ("GGBL", "2"): "GGBL2-EECS3"}
-# Constants, and fields D11 leaves untraced.
-HIDDEN = {
-    "hallways": {"covered"},
-    "rooms": {"space_type", "access"},
-    "connectors": {"entry"},
-    "entrances": {"entrance_class", "entry"},
-}
-
-
-def stamp(qml: str, layer: str, building: str, label: str) -> str:
-    root = ET.fromstring(qml)
-    defaults = {"building": f"'{building}'", "floor_label": f"'{label}'"}
-    defaults |= {field: text.format(building=building) for field, text in DEFAULTS[layer].items()}
-    if layer == "connectors" and (building, label) in CONNECTOR_ID:
-        defaults["connector_id"] = f"'{CONNECTOR_ID[building, label]}'"
-    for default in root.iterfind("defaults/default"):
-        default.set("expression", defaults.get(default.get("field"), ""))
-        # The kind follows the id; its constraint below refuses a mismatch.
-        default.set("applyOnUpdate", str(int(defaults.get(default.get("field")) == VLINK_KIND)))
-    hidden = HIDDEN.get(layer, set())
-    for field in root.iterfind("fieldConfiguration/field"):
-        if field.get("name") in hidden | {"building", "floor_label"}:
-            widget = field.find("editWidget")
-            widget.clear()
-            widget.set("type", "Hidden")
-            ET.SubElement(ET.SubElement(widget, "config"), "Option")
-    for constraint in root.iterfind("constraints/constraint"):
-        if constraint.get("field") in hidden:
-            constraint.attrib |= {"constraints": "0", "notnull_strength": "0", "unique_strength": "0", "exp_strength": "0"}
-    for constraint in root.iterfind("constraints/constraint") if VLINK_KIND in DEFAULTS[layer].values() else ():
-        if constraint.get("field") == "kind":
-            constraint.attrib |= {"constraints": "5", "exp_strength": "1"}
-            rule = next(r for r in root.iterfind("constraintExpressions/constraint") if r.get("field") == "kind")
-            rule.attrib |= {"exp": f'"kind" = {VLINK_KIND}', "desc": "kind must match the id: STAIR, ELEV or RAMP"}
-    # A carried-over value would beat the default: one private corridor would make every later one private.
-    for policy in root.iterfind("reuseLastValuePolicy/field"):
-        policy.set("reuseLastValuePolicy", "NotAllowed")
-    return "<!DOCTYPE qgis PUBLIC 'http://mrcc.com/qgis.dtd' 'SYSTEM'>\n" + ET.tostring(root, encoding="unicode")
-
-
-building, label = sys.argv[1:]
-target = GPKG / f"{building}_{label}.gpkg"
-if target.exists():
-    sys.exit(f"{target.name} already exists")
-shutil.copyfile(GPKG / "_TEMPLATE.gpkg", target)
-with closing(sqlite3.connect(target)) as con, con:
-    for row_id, layer, qml in con.execute("SELECT id, f_table_name, styleQML FROM layer_styles").fetchall():
-        con.execute("UPDATE layer_styles SET styleQML = ? WHERE id = ?", (stamp(qml, layer, building, label), row_id))
-print(f"created {target}")
-```
+`new_floor.py` holds the form defaults, which it edits into a copy of `_TEMPLATE.gpkg`. `project.py` imports it, so it is not run by hand. Neither script touches `_TEMPLATE`, `DOW_2` or `GGBL_1`.
 
 ## 5. Conventions to keep
 
@@ -254,24 +204,34 @@ QGIS 4.2 (4.2.3 is installed). Open `C:\Users\james\a2b\map\a2b_tracing.qgz` fro
 
 ### 6.1 Project check (once, 10 min)
 
-1. **Project ▸ Properties ▸ General:** set Ellipsoid to **None / Planimetric** (the saved project has EPSG:7030, so Measure does not read flat UTM metres). CRS tab: EPSG:32617. Save paths: Relative.
-2. **Settings ▸ Options ▸ Digitizing:** leave **Suppress attribute form pop-up** unchecked. Vertex markers: **Cross**, shown on all layers. Geometry validation: QGIS.
-3. `DOW2_connectors` appears twice in the Layers panel. Remove one.
-4. The Dow 2 and GGBL 1 layers are read-only, and snapping is still set for CX-1 (12 pixels, GGBL entrances and outdoor paths). Section 6.4 resets it.
-5. Save.
+1. Done: Ellipsoid None / Planimetric, the duplicate `DOW2_connectors` removed.
+2. **Settings ▸ Options ▸ Digitizing:** leave **Suppress attribute form pop-up** unchecked. Vertex markers: **Cross**, shown on all layers. Geometry validation: QGIS. These are per laptop.
 
 ### 6.2 Smoke test (once, 5 min)
 
-1. Close QGIS. In WSL, from the repo: `python3 tools/qgis/new_floor.py EECS 2`.
-2. Open QGIS, add `EECS_2.gpkg` (section 6.4, steps 1–2), toggle editing and test each form:
+1. Run `focus EECS 2` (4.2).
+2. Open QGIS, toggle editing on the EECS_2 layers and test each form:
    - Hallway: the form opens with public, corridor, yes. Enter saves it.
    - Vertical: the form shows `EECS-STAIR-`. OK is refused until you add a number. Change it to `EECS-ELEV-1`: kind turns to `elevator` (if it does not turn by itself, set it; the constraint refuses a mismatch).
+   - Connector: the id is `GGBL1-EECS2`, and step_free is empty.
    - Entrance: `EECS-E-` is refused until finished, and step_free is empty.
-   - Room: only room_number, display_name, aliases and suite_members show.
+   - Room: only room_number, display_name, aliases and suite_members show (and perhaps fid).
    - In the attribute table, building and floor_label are filled.
 3. Discard the edits. If a form is wrong, fix it in Layer Properties ▸ Attributes Form, then **Style ▸ Save as Default ▸ Datasource Database**, and report it so the script is corrected before the next floor.
 
-### 6.3 Georeference one floor (30–60 min)
+### 6.3 Georeferencing (done; steps kept for a redo)
+
+| Floors | Points | Residual mean / max | Note |
+|---|---|---|---|
+| Dow 1, 3 | Dow 2's, same canvas | 0.55 / 0.73 m | Match Dow 2 within 0.06 m |
+| GGBL 2, 3 | Picked by hand | 0.73 / 0.89 and 0.73 / 0.86 m | |
+| BBB 3 | Picked by hand | 0.72 / 0.92 m | Rotation −2.93°, OSM walls −2.20° |
+| BBB 1, 2, 4 | From BBB 3 by image matching | as BBB 3 | 2 and 4 match within 0.06 m; BBB 1 within about 0.2 m, from only 12 patches, so check it |
+| EECS 2 | Picked by hand | 0.82 / 0.93 m | Rotation −1.49°, OSM walls −2.06°; the door is 0.42 m from the GGBL point, so type the connector's coordinates |
+| EECS 1, 3, 4 | From EECS 2 by image matching | as EECS 2 | EECS 1 replaced its hand-picked points |
+
+Trace against `map/plans/warped/<floor>.tif`, or `_full.tif` near shared walls (the clip removes up to about 3 m). `_full.tif` files are git-ignored. **Do not use QGIS's "Use 0 for transparency" on BBB or EECS:** their PNGs are grayscale or paletted, and it hides dark lines. The committed images were converted to RGB first. To redo a floor, save only its `.points` in `map/plans/gcp/` and have the image rebuilt; redoing BBB 3 or EECS 2 changes the floors derived from it.
+
 
 1. Copy the PNG unchanged to `map/plans/raw/<BUILDING>_<label>.png`.
 2. Snapping toolbar: snap to `osm_buildings` **Vertex** only.
@@ -288,7 +248,7 @@ QGIS 4.2 (4.2.3 is installed). Open `C:\Users\james\a2b\map\a2b_tracing.qgz` fro
    | Output | `map/plans/warped/<BUILDING>_<label>_full.tif` |
    | Resampling | Nearest neighbour |
    | Compression | LZW |
-   | Use 0 for transparency when needed | checked |
+   | Use 0 for transparency when needed | checked for Dow and GGBL only |
    | Set target resolution | 0.05 and −0.05 |
    | Load in project when done | checked |
 
@@ -298,15 +258,11 @@ QGIS 4.2 (4.2.3 is installed). Open `C:\Users\james\a2b\map\a2b_tracing.qgz` fro
 9. **Clip.** Select the building in `osm_buildings`, then **Raster ▸ Extraction ▸ Clip Raster by Mask Layer**: input the `_full.tif`; mask `osm_buildings` with **Selected features only**; NoData value **0**; **Match the extent to the mask layer** and **Keep resolution of input raster** checked; profile **High Compression** (lossless; GGBL 1 is 23 MB without it); output `map/plans/warped/<BUILDING>_<label>.tif`.
 10. Keep `_full` in the project until connectors and shared-wall features are traced, then remove it. Git ignores it.
 
-### 6.4 Add the floor to the project (10 min)
+### 6.4 Focus the floor (2 min)
 
-1. Close QGIS, run `python3 tools/qgis/new_floor.py <BUILDING> <label>`, reopen.
-2. **Layer ▸ Add Layer ▸ Add Vector Layer**, choose the file, **Select All**, tick **Add layers to a group**. Name the group `BBB_1`. Remove `layer_styles` if it was added.
-3. Rename the six layers (F2) to the existing pattern: `BBB1_hallways`, `BBB1_rooms`, `BBB1_vertical`, `BBB1_vertical_draft`, `BBB1_connectors`, `BBB1_entrances`.
-4. Add the clipped `.tif` under the group at 60 % opacity.
-5. Room labels: right-click `GGBL1_rooms` ▸ Styles ▸ **Copy Style ▸ Labels**, then Paste on the new rooms layer. Do the same with **Symbology** from `GGBL1_vertical` for the red "more than 1 m" ring, and change `GGBL1_hallways` in its rule to the new hallway layer.
-6. **Snapping toolbar:** magnet on, **Advanced Configuration**. Only this floor's `hallways` is ticked: **Vertex and Segment, 0.5, meters**. Untick everything else. **Topological Editing** and **Snapping on Intersection** on.
-7. **Project ▸ Properties ▸ Data Sources:** every other floor and OUTDOOR is **Read-only**; this floor is not. Save the project.
+1. Close QGIS and run `conda run -n a2b python tools/qgis/project.py focus <BUILDING> <label>`.
+2. Reopen. Only this floor is editable and visible, and only its hallways snap. Every other floor and OUTDOOR is read-only.
+3. Add the floor's `.tif` from `map/plans/warped/` under its group, at 60 % opacity.
 
 ### 6.5 Hallways
 
@@ -375,12 +331,12 @@ R22 rejects an entrance with no outdoor line, so trace a floor's entrances only 
 
 ## 7. QGIS step by step: outdoors (Map lead)
 
-Do 7.1–7.2 before the first BBB or EECS entrance. If CX-A2's campus-wide import runs first, skip 7.2 and give its paths inside the 150 m area the full review.
+Do 7.2 before the first BBB, EECS or Dow 1 entrance. If CX-A2's campus-wide import runs first, skip 7.2 and give its paths inside the 150 m area the full review.
 
-### 7.1 Footprints and defaults (day one)
+### 7.1 Footprints and defaults (done)
 
-1. In `osm_buildings` select BBB and EECS. **Vector ▸ Geometry Tools ▸ Multipart to Singleparts** on the selection, then copy and paste into `OUTDOOR — footprints`. Set `building_code` to `BBB` and `EECS`. Neither has holes. A footprint with no floor file is ignored, so this is safe early.
-2. `OUTDOOR — hallways` ▸ Properties ▸ Attributes Form ▸ Default value: building `'OUTDOOR'`, floor_label `'OUT'`, kind `'outdoor'`, access `'public'`. **No default for covered or step_free** (4.2.11 requires the walk to fill them). Save the project.
+1. Done: BBB and EECS footprints, and the OUTDOOR form defaults. `covered` and `step_free` have no default (4.2.11 requires the walk to fill them).
+2. To edit OUTDOOR, untick its **Read-only** box in Project ▸ Properties ▸ Data Sources, because `focus` sets it.
 3. Outdoor line 84 runs 5.5 m into EECS's outline and lines 120, 133 and 141–144 into BBB's; they warn (W-inside). Check 84 on site; the BBB warnings go away when the passage moves indoors (3.5).
 
 ### 7.2 Import only the new ring
