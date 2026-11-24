@@ -1,8 +1,8 @@
 # VCN-A1 BBB and EECS Graph Construction (plus the remaining GGBL and Dow floors): Implementation Proposal
 
-Third draft · Nov 24, 2026 · @James
+Fourth draft · Nov 24, 2026 · @James
 
-> **Changes from the first draft.** Confirmed: BBB joins Dow at Dow 1–BBB 1, the 12 new floors match the PNGs, and GGBL 2–EECS 3 is a fourth join. `GGBL1-EECS2` and `GGBL2-EECS3` change only the floor label (flat, 3.4). `DOW1-BBB1` is the enclosed passage already drawn in `OUTDOOR.gpkg` (3.5). BBB's levels, the order and the connector-id defaults follow from that.
+> **Changes from the first draft.** Confirmed: BBB joins Dow at Dow 1–BBB 1, the 12 new floors match the PNGs, and GGBL 2–EECS 3 is a fourth join. `GGBL1-EECS2` is flat; `GGBL2-EECS3` has a ramp but keeps level 3 for now (3.4). The BBB join is confirmed on BBB 1, with none on BBB 2. `DOW1-BBB1` is the enclosed passage already drawn in `OUTDOOR.gpkg` (3.5). BBB's levels, the order and the connector-id defaults follow from that.
 
 ## 1. Scope and definition of done
 
@@ -73,6 +73,7 @@ Rows without a floor file are ignored, so all of them can go in on day one. No f
 
 - [ ] The BBB–Dow passage (3.5): the Dow doorway's position, each outer door, and where the steps on its south side are
 - [ ] Any join beyond the four known (`DOW2-GGBL1`, `GGBL1-EECS2`, `GGBL2-EECS3`, `DOW1-BBB1`). One between two different levels is allowed by 4.2.8 but rejected by R10, so report it first. A second doorway between the same two floors gets the suffix `-B`
+- [ ] The `GGBL2-EECS3` ramp: length and rise, so its slope can be compared with 1:12
 - [ ] Posted floor label of every floor; Dow 1's street-level entrance
 - [ ] Every public exterior door: side of the building, step-free or not, exit-only or not
 - [ ] Every public stair and elevator: which floors it opens onto, doors that lock from the stair side (`no_reentry`)
@@ -99,7 +100,10 @@ If time runs out, stop after any row: what is traced still ships. Rows 1–3 con
 
 ### 3.4 `GGBL1-EECS2` and `GGBL2-EECS3`
 
-Both are flat: the floor *label* changes but the *level* does not, as at `DOW2-GGBL1`. Each pair shares a level (2 and 3), R10 passes, the connectors are `step_free = yes` (as `GGBL_1`'s existing point says), and no code changes. Tested on a copy of the real map: both build as doorways.
+Both join floors with different *labels* on one *level* (2 and 3), as at `DOW2-GGBL1`, so R10 passes and no code changes. Tested on a copy of the real map: both build as doorways.
+
+- **`GGBL1-EECS2`** is flat: `step_free = yes`, as `GGBL_1`'s existing point says.
+- **`GGBL2-EECS3`** has a ramp on the EECS side (`RAMP UP` north of corridor 30C0 on `EECS_3.png`, about 12 m). Both floors keep level 3 for now. Trace the ramp as its own `corridor` hallway piece ending at its top and bottom, never as a `vertical` point. Measure the slope: `step_free = no` if it is steeper than 1:12, otherwise `yes`. At `no` it warns W-barrier because it is over 2 m, which is expected. The connector's own `step_free` is about the doorway alone. The steps beside the ramp go into room 3000, so they are not traced.
 
 ### 3.5 `DOW1-BBB1`: the enclosed passage
 
