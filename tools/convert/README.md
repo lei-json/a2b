@@ -309,7 +309,7 @@ A: Build the bridge-chain join, trace stairs and elevators on a second floor, su
 - A normal route uses `access = 'public'`. Step-free routes also need `step_free = 1`. Width-limited routes skip an edge whose `min_clear_width_m` is too small; NULL means not surveyed, not wide.
 - Take a transition's cost from `transition_type`.
 - `outdoor` and `entrance_link` edges, and the junctions between them, have NULL `floor_id` and `level`. `covered = 1` means under a roof.
-- Find rooms by `room_id`; a suite member returns its parent's node. Search through `aliases.alias_key`, normalised the same way (NFKC, lower case, spaces, dots and hyphens removed). Normalisation affects lookup keys only; original room numbers and canonical room IDs are preserved. Ambiguous lookups return all matching room IDs as candidates.
+- Find rooms by `room_id`; a suite member returns its parent's node. A room with several doors has one `room` node per door, all with its `room_id` as `ref_id`; `rooms.node_id` is the first, so route to every node with that `ref_id`. Tracers add a door by pasting a copy of the room point (identical attributes) onto the other corridor; points that differ in any field fail R7. Search through `aliases.alias_key`, normalised the same way (NFKC, lower case, spaces, dots and hyphens removed). Normalisation affects lookup keys only; original room numbers and canonical room IDs are preserved. Ambiguous lookups return all matching room IDs as candidates.
 
 **Draw and announce:**
 - Draw each floor's PNG over `floors.image_left/bottom/right/top`, and paths from `edges.shape`, reversed when walked to → from.

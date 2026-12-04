@@ -70,6 +70,9 @@ public struct EndpointResolver: Sendable {
     let aliases: [String: [String]]
     let names: [String: [String]]
     let nodes: [Int: Node]
+    /// Every door of a room: each traced door point is a room node carrying the room's id, and `rooms.node_id` names
+    /// only the first.
+    let doors: [String: [Int]]
 
     public init(graph: MapGraph, search: RouteSearch) {
         self.graph = graph
@@ -78,6 +81,8 @@ public struct EndpointResolver: Sendable {
         aliases = Dictionary(grouping: graph.directory.aliases, by: \.key).mapValues { $0.map(\.roomID) }
         names = Dictionary(grouping: graph.directory.names, by: \.key).mapValues { $0.map(\.buildingID) }
         nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.nodeID, $0) })
+        doors = Dictionary(grouping: graph.nodes.filter { $0.kind == .room && $0.refID != nil }, by: { $0.refID! })
+            .mapValues { $0.map(\.nodeID) }
     }
 
     public func resolve(text: String, other: MapPoint? = nil, from origin: Endpoint? = nil,
@@ -193,8 +198,11 @@ public struct EndpointResolver: Sendable {
         guard room.suiteParent == nil || parent != nil, nodes[parent?.nodeID ?? room.nodeID] != nil else {
             return .unresolved(.roomLocationUnavailable)
         }
+        let owner = parent ?? room
+        let entries = doors[owner.roomID] ?? [owner.nodeID]
         return .resolved(ResolvedEndpoint(type: .indoorRoom,
-            endpoint: Endpoint(node: parent?.nodeID ?? room.nodeID, isPrivateRoom: room.isPrivate || parent?.isPrivate == true),
+            endpoint: Endpoint(starts: entries, goals: entries, building: nil,
+                               isPrivateRoom: room.isPrivate || parent?.isPrivate == true),
             room: room))
     }
 

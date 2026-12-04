@@ -4,7 +4,7 @@ First draft · based on Exhibit E-H · revised 2026-10-12 to match the revised S
 
 ## 1. The Elevator Pitch
 
-Finding a classroom on North Campus is harder than it should be. Dow, GGBL, BBB and EECS are joined by indoor connectors, but floor numbers don't line up between them, and phone maps stop at the front door. A2B is an iPhone app that gives step-by-step directions to any classroom in those buildings, and compares the realistic ways to get there: a sidewalk route, a shortcut through connected buildings, or (later) a campus bus. It ranks those options for the weather and for what the user asks for, such as "keep me inside today", and explains the trade-off in plain numbers. GPS guides the user outdoors, and a floorplan with the route drawn on it guides them indoors.
+Finding a classroom on North Campus is harder than it should be. Dow, GGBL, BBB and EECS are joined by indoor connectors, but floor numbers don't line up between them, and phone maps stop at the front door. A2B is an iPhone app that gives step-by-step directions to classrooms in those buildings (the MVP maps Dow 1–2, GGBL 1–2, BBB 1 and EECS 1), and compares the realistic ways to get there: a sidewalk route, a shortcut through connected buildings, or (later) a campus bus. It ranks those options for the weather and for what the user asks for, such as "keep me inside today", and explains the trade-off in plain numbers. GPS guides the user outdoors, and a floorplan with the route drawn on it guides them indoors.
 
 ## 2. The Technical Plan
 
@@ -18,7 +18,7 @@ The whole map lives on the phone, so routing and preset ranking work with no sig
 
 We trace each floor by hand in QGIS, a free mapping program, on top of the PNG floorplans. Each hallway becomes a line down its middle. Each room is a dot on the hallway line outside its main door (one dot per room), so a route can end at a room but never pass through one. Stairs, elevators and building-to-building connectors are dots tagged with what they are and which floors they join. Outdoors, the sidewalks are imported from OpenStreetMap as a starting point, cleaned up, and joined to every public entrance. In the MVP the import covers all of North Campus, so any North Campus building can be a destination even where we have no indoor map. Every piece also gets tags for building, floor, who may use it (public, private, service-only) and whether it is step-free.
 
-A small conversion tool on our laptops reads the QGIS layers, lines up all floors and buildings on one shared coordinate grid, and writes a single versioned **map package**. That file is bundled into the app. The skeletal milestone ships a package with only Dow floor 2 and GGBL floor 1; the MVP package adds the rest of BBB, Dow, GGBL and EECS.
+A small conversion tool on our laptops reads the QGIS layers, lines up all floors and buildings on one shared coordinate grid, and writes a single versioned **map package**. That file is bundled into the app. The skeletal milestone ships a package with only Dow floor 2 and GGBL floor 1; the MVP package adds Dow floor 1, GGBL floor 2, BBB floor 1 and EECS floor 1 (scope cut Dec 3; the other floors of the four buildings are left for later).
 
 One quirk shapes the design: connected buildings number their floors differently. Dow floor 2 and GGBL floor 1 are the same physical level. The map stores a shared **level** for each floor plus each building's own label, so routing uses the level and directions use the label people see on the wall.
 
@@ -96,7 +96,7 @@ Phase 1 settled sixteen architectural decisions. For each, the chosen approach i
 
 | Rejected option | Why we passed |
 | --- | --- |
-| Automatic extraction from floorplan images (text recognition, corridor and door detection) | Interesting, but a research project of its own; errors would flow straight into routing, and fixing them would take longer than tracing 12–14 floors. |
+| Automatic extraction from floorplan images (text recognition, corridor and door detection) | Interesting, but a research project of its own; errors would flow straight into routing, and fixing them would take longer than tracing the six floors in scope. |
 | 3D scanning with the iPhone (ARKit or LiDAR) | Needs a team member to walk every corridor with a supported phone, produces heavy data, and still needs hand labeling of rooms. |
 | Commercial indoor-map platforms (Apple Indoor Maps, Mappedin and similar) | Require the building owner to supply and publish map data; the university has not done this for these buildings, and it would make the project mostly API calls. |
 
@@ -257,7 +257,7 @@ Each person owns one base node and one stretch area. Owners write the code and t
 
 | Person | Skeletal and MVP ownership | Stretch ownership | Also responsible for |
 | --- | --- | --- | --- |
-| A — Map lead | VCN-1–3, VCN-4, CX-1 outdoor network, VCN-A1 (BBB, EECS), CX-A2 North Campus building destinations, VCN-5 packaging | TR-2 + TR-3 stop linking | Tracing schedule, floors table, OpenStreetMap import, route test suite data |
+| A — Map lead | VCN-1–3, VCN-4, CX-1 outdoor network, VCN-A1 (Dow 1, GGBL 2, BBB 1, EECS 1), CX-A2 North Campus building destinations, VCN-5 packaging | TR-2 + TR-3 stop linking | Tracing schedule, floors table, OpenStreetMap import, route test suite data |
 | B — Routing lead | IOPE-1 to IOPE-4, IOPE-A1 step-free routing, IOPE-A2 trip exclusions | MM-1 to MM-5 walk vs. bus | Internal API contracts, cost interface for alternatives, route test suite runner |
 | C — Ranking and context lead | RANK-1, RANK-2, RANK-3/4/6, RANK-5, WX-1–3, NLP-1 to NLP-5 | TR-1 + TR-4 bus feed; PDR-1 to PDR-4 if Stretch Goal 2 starts | Labeled preference store, ranking test fixtures |
 | D — App and guidance lead | App shell, NAV-1 session, NAV-6 arrival rules, IOPE-A3 rerouting, NAV-3 outdoor GPS, NAV-4 leg switching, NAV-2 persistence | CX-A1 MapKit leg, NAV-5 bus ride tracking; LOC features if Stretch Goal 2 starts | Simulated and recorded GPS tracks, failure-injection tests, demo build |
@@ -276,7 +276,7 @@ Week 1 starts the week of October 12. The skeletal milestone lands at the end of
 | 4 | Outdoor network around GGBL and Dow (CX-1); North Campus path import (CX-A2); start tracing BBB and EECS | Origin/destination resolution (IOPE-1); search and room-picker screens; start instructions (IOPE-4) | Scoring, ranking and fallback (RANK-3/4/6); mostly-outdoor search once CX-1 lands | Rerouting (IOPE-A3) and trip exclusions (IOPE-A2), built together with B; arrival rules (NAV-6) | Ranked options appear for indoor-vs-outdoor test pairs |
 | 5 | Route test suite data; light review of the North Campus import and building directory (CX-A2); BBB and EECS tracing | Instruction synthesis (IOPE-4); step list screen | Tradeoff explanations (RANK-5); option comparison screen | Manual guidance flow end to end; start GPS tracking on simulated tracks (NAV-3) | All skeletal features built |
 | 6 | Integration and skeletal acceptance | Integration and skeletal acceptance; step-free routing (IOPE-A1); building destinations in resolution (CX-A2) | Integration and skeletal acceptance; weather client (WX-1) | Integration and skeletal acceptance | **Skeletal milestone** |
-| 7 (Thanksgiving, light) | BBB and EECS tracing (VCN-A1), all help | — | Weather context and fallback (WX-2–3); start NLP-1 | Outdoor GPS tracking and deviation (NAV-3) | Weather changes rankings |
+| 7 (Thanksgiving, light) | VCN-A1 tracing: Dow 1, GGBL 2, BBB 1 and EECS 1, all help | — | Weather context and fallback (WX-2–3); start NLP-1 | Outdoor GPS tracking and deviation (NAV-3) | Weather changes rankings |
 | 8 | Finish VCN-A1 including outdoor paths; packaging and versioning (VCN-5) | Full route test suite; UI polish with D | Natural-language preferences (NLP-1–4) and provider wiring (NLP-5) | Leg switching and static indoor guidance (NAV-4) | MVP feature-complete: full guided trip outdoors and indoors |
 | 9 | MVP route test suite green | Integration and MVP acceptance | NLP evaluation run and fixes | Session persistence (NAV-2); failure-injection run | **MVP freeze (about December 11)** |
 
@@ -552,7 +552,7 @@ Goal: a user picks any two points in or around GGBL and Dow, sees two or three r
 **Decisions made during implementation** (numbered as in the implementation plan):
 
 - **D11, fields not traced yet.** Room space\_type, entrance entrance\_class and entry, and connector entry are no longer traced. The package writes other, main and open. Only public entrances are traced, so entrance\_class has no job left; its column stays in schema version 1 as an unused constant and goes at the next schema change. Room access is derived: private if any edge at the room's attach node, or the line the room projects onto, is private or service; otherwise public. An empty exit\_only means no, and every entrance is routable.
-- **D12, connectors to untraced floors.** A connector whose far floor has no floor file (GGBL1-EECS2) gives a W-deferred warning, is left out of the graph, and needs no buildings.csv row until that floor is traced.
+- **D12, connectors to untraced floors.** A connector whose far floor has no floor file (GGBL1-EECS2) gives a W-deferred warning, is left out of the graph, and needs no buildings.csv row until that floor is traced. Since the Dec 3 scope cut, GGBL1-EECS2 and GGBL2-EECS3 stay deferred through the MVP, because EECS floors 2 and 3 are not traced.
 - **D13, short stairs within one floor.** A few steps inside a floor are a hallway segment with step\_free = no, never a vertical link.
 - **Bridges.** Dow–GGBL is a doorway. Until the first bridge is traced and its chain logic tested, any kind = connector hallway line is rejected.
 
@@ -562,13 +562,15 @@ The Oct 26 review fixed one routing error in the real data: Dow hallway 1 ends o
 
 **Skeletal acceptance:** every scenario tagged (S) in Exhibit E-J passes in airplane mode.
 
-#### 4.3.2 MVP (weeks 7 to 9): all four buildings, ranking with context, guided trips
+#### 4.3.2 MVP (weeks 7 to 9): six floors of four buildings, ranking with context, guided trips
 
-Goal: routes between any points in or around BBB, Dow, GGBL and EECS, ranked with live weather and typed preferences, followed with GPS outdoors and the static floorplan indoors.
+**Scope cut, Dec 3.** The MVP map covers six floors: Dow 1–2, GGBL 1–2, BBB 1 and EECS 1. Dow 3, GGBL 3, BBB 2–4 and EECS 2–4 are dropped. Both of EECS's indoor connectors (GGBL1-EECS2, GGBL2-EECS3) land on dropped floors, so they stay deferred (D12) and EECS 1 is reached only through its entrances and the outdoor network. BBB 1 joins Dow 1 through the DOW1-BBB1 doorway. Details are in the VCN-A1 implementation proposal.
+
+Goal: routes between any traced rooms on those six floors and any points around BBB, Dow, GGBL and EECS, ranked with live weather and typed preferences, followed with GPS outdoors and the static floorplan indoors.
 
 | Step | What gets built | Delivers | Depends on | Done when… |
 | --- | --- | --- | --- | --- |
-| M1 | BBB and EECS traced indoors and outdoors; their connectors to Dow and GGBL; shared levels confirmed on site | VCN-A1 | S1 to S5 | Every public room in all four buildings reaches every other |
+| M1 | Dow 1, GGBL 2, BBB 1 and EECS 1 traced; the DOW1-BBB1 connector; outdoor paths around BBB and EECS; shared levels confirmed on site | VCN-A1 | S1 to S5 | Every public room on the six floors reaches every other; EECS 1 through the outdoor network |
 | M2 | Manifest, checksum and schema check | VCN-5 | S3 | A corrupted or newer package is refused without a crash |
 | M3 | Step-free routing as a hard constraint | IOPE-A1 | S7 | No step-free route contains a stair |
 | M4 | Trip exclusions ("elevator out") | IOPE-A2 | S16 | Excluded elements are never used again in that trip |
@@ -1124,7 +1126,7 @@ Each recording is one folder in the app's documents area, shared off the phone t
 | --- | --- | --- |
 | `recording_id` | Unique ID | `REC-2026-11-03-01` |
 | `format_version` | Format number | `1` |
-| `route_name` | Test route walked | `GATE-R2 Dow 1 to Dow 3 via east stairs` |
+| `route_name` | Test route walked | `GATE-R2 Dow 1 to Dow 2 via east stairs` |
 | `package_version` | Map version the checkpoints refer to | `2026.11.02-3` |
 | `device_model` | Phone model | `iPhone 14` |
 | `ios_version` | OS version | to be filled by the app |
@@ -1753,7 +1755,7 @@ The conversion tool now catches disconnected tracing itself (R18 rejects any pub
 
 #### 4.9.2 Replay-based PDR and LOC evaluation, and the accuracy gate (Stretch Goal 2)
 
-**Test routes and gate floors.** The gate runs only on floors already traced: Dow 2 and GGBL 1 (skeletal), plus Dow 1 and 3 with the Dow elevator and stairs, and the specific entrances used for GPS walks. Routes on those floors must include at least one pair of parallel corridors, one stair and one elevator level change, and one walk that loses GPS between two close entrances. Each route has 5 to 12 checkpoints anchored to stable map references (4.5.3). Each route is walked at least 3 times by at least 2 people, holding the phone flat.
+**Test routes and gate floors.** The gate runs only on floors already traced: Dow 2 and GGBL 1 (skeletal), plus Dow 1 with the Dow elevator and stairs, and the specific entrances used for GPS walks. Routes on those floors must include at least one pair of parallel corridors, one stair and one elevator level change, and one walk that loses GPS between two close entrances. Each route has 5 to 12 checkpoints anchored to stable map references (4.5.3). Each route is walked at least 3 times by at least 2 people, holding the phone flat.
 
 **Tuning split and held-out split.** Recordings are split by whole walk, never by checkpoint, because checkpoints within one walk are correlated. About a third of the walks (proposed), including at least one of each hard case, go into a held-out split that nobody replays until the gate. All tuning uses only the tuning split. The gate is computed on the held-out split, so the numbers measure how the Locator does on walks it was not tuned on.
 
@@ -1861,7 +1863,7 @@ The recorded set must cover every entrance of the mapped buildings at least once
 
 | Risk | Likelihood | Impact | Mitigation |
 | --- | --- | --- | --- |
-| Tracing takes longer than planned (four buildings plus outdoor paths) | High | MVP slips | Everyone traces in weeks 2–3 and 7–8; OpenStreetMap import for sidewalks; skeletal floors first |
+| Tracing takes longer than planned (four buildings plus outdoor paths) | High | MVP slips | Everyone traces in weeks 2–3 and 7–8; OpenStreetMap import for sidewalks; skeletal floors first. Happened: scope cut to six floors on Dec 3 (4.3.2) |
 | Ranking options look the same because indoor and outdoor routes rarely differ | Medium | Novelty hard to demo | Route test suite includes indoor-vs-outdoor pairs from week 3; whenever a preference or the weather triggers alternatives, RANK-2 runs both targeted searches |
 | GPS noise near tall buildings causes false reroutes or leg switches | Medium | Annoying guidance | Accuracy threshold, 10 s persistence, hysteresis, manual overrides; recorded tracks near every entrance |
 | OpenStreetMap paths on campus are incomplete or wrong | Medium | Missing or odd outdoor routes | Check before importing that sidewalks are mapped as their own lines, not only as tags on roads; on-foot review of every path; tracers add missing paths |
@@ -1875,7 +1877,7 @@ The recorded set must cover every entrance of the mapped buildings at least once
 
 ### 4.11 Open Questions for the Team
 
-1. **Shared level numbers.** Which floors of BBB and EECS sit at the same level as which Dow and GGBL floors? Needs a site walk before week 7.
+1. **Shared level numbers (answered for the MVP floors).** Dow 1 = BBB 1 = EECS 1 = level 1, Dow 2 = GGBL 1 = level 2, GGBL 2 = level 3, from the confirmed joins. The site walk still checks the posted floor labels.
 2. **Weather provider.** WeatherKit (needs a paid developer membership) or the National Weather Service API?
 3. **LLM key (decided) and provider (open).** The key never ships in the app, where it could be extracted. A tiny relay function holds it, enforces a monthly spending cap and a per-device rate limit, and forwards only the typed preference text. The first time a user types a preference, the app says the text is sent to a third-party AI service to interpret it, and the privacy notice says the same. Still open: which provider and model, and the size of the cap.
 4. **Outdoor scope.** How far beyond the four buildings should the traced outdoor network reach (for example, to the nearest bus stops and parking lots)?

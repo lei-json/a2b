@@ -266,7 +266,12 @@ def check_unique(rooms: list[Feature], entrances: list[Feature]) -> list[Problem
     # is caught here rather than as a duplicate room_id when the package is written.
     numbers_of = lambda room: [number for number in (room.attrs.get("room_number"), *suite_members(room.attrs))
                                if number]
-    room_count = Counter((room.attrs["building"], number) for room in rooms for number in numbers_of(room))
+    # A room with several doors is one point per door, pasted with identical attributes, so it counts once; points
+    # that differ in any field are two rooms sharing a number, since the package can keep only one row.
+    doors_of = group_by(rooms, lambda room: (room.attrs["building"], room.attrs.get("room_number")))
+    distinct = [room for doors in doors_of.values()
+                for room in {tuple(sorted(door.attrs.items())): door for door in reversed(doors)}.values()]
+    room_count = Counter((room.attrs["building"], number) for room in distinct for number in numbers_of(room))
     entrance_count = Counter(entrance.attrs["entrance_id"] for entrance in entrances)
     problems = [Problem(room.file, room.layer, room.fid, "R7",
                         f"room number {number} repeats in {room.attrs['building']}")

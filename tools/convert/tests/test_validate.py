@@ -30,7 +30,7 @@ BROKEN = {
     "R4 point off every line": (with_("DOW_2", room(15, 1.5, "2170")), {}, ("DOW_2.gpkg", "rooms", 3)),
     "R5 three points": (with_("DOW_2", conn(0, 0, "DOW2-GGBL1")), {}, ("DOW_2.gpkg", "connectors", 2)),
     "R6 one landing": (with_("DOW_2", vert(10, 10, "DOW-STAIR-1", "stair")), {}, ("DOW_2.gpkg", "vertical", 1)),
-    "R7 repeated room": (with_("DOW_2", room(15, 0, "2150")), {}, ("DOW_2.gpkg", "rooms", 3)),
+    "R7 repeated room": (with_("DOW_2", room(15, 0, "2150", display_name="Lab")), {}, ("DOW_2.gpkg", "rooms", 3)),
     "R7 suite member repeats its parent": (replace("DOW_2", 2, room(5, 0, "2150", suite_members="2150")), {}, ("DOW_2.gpkg", "rooms", 1)),
     "R7 suite member listed twice": (replace("DOW_2", 2, room(5, 0, "2150", suite_members="2151;2151")), {}, ("DOW_2.gpkg", "rooms", 1)),
     "R1 floor with no hallway lines": (clean() | {"DOW_3": []}, {"levels": {"DOW_3": 3}}, ("DOW_3.gpkg", "hallways", None)),

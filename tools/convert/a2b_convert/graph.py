@@ -404,7 +404,7 @@ def feature_graph(index: LineIndex, split: Split, node_of: dict[XY, XY], corrido
             case _:
                 raise ValueError(f"no feature node for layer {layer!r}")
         features[feature_key(point)] = node, link
-    return Features(features, rooms, entrances)
+    return Features(features, merged_doors(rooms), entrances)
 
 
 def room_rows(attrs: dict, room_id: str, node: Node, access: str, floor: dict) -> list[dict]:
@@ -416,6 +416,16 @@ def room_rows(attrs: dict, room_id: str, node: Node, access: str, floor: dict) -
     members = [parent | {"room_id": f"{attrs['building']}-{number}", "room_number": number, "display_name": None,
                          "suite_parent": room_id, "aliases": None} for number in suite_members(attrs)]
     return [parent, *members]
+
+
+def merged_doors(rows: list[dict]) -> list[dict]:
+    """One row per room: every door point makes a room node with the room's ref_id, and the row keeps the first door's
+    node. D11 decides access per door, and one public door makes the room reachable, so any public door wins."""
+    merged = {}
+    for row in rows:
+        kept = merged.setdefault(row["room_id"], row)
+        merged[row["room_id"]] = kept | {"access": "public"} if row["access"] == "public" else kept
+    return list(merged.values())
 
 
 def entrance_row(attrs: dict, node: Node, step_free: int) -> dict:

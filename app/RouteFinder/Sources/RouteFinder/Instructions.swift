@@ -161,7 +161,7 @@ extension RoutePath {
                                     floorLabel: floor(end)?.label, floorID: floor(end)?.floorID, landmark: room)
         }
         let rooms = Dictionary(grouping: graph.directory.rooms, by: \.roomID).compactMapValues(\.first)
-        let target = destination ?? graph.directory.rooms.first { $0.nodeID == lastNode && $0.suiteParent == nil }
+        let target = destination ?? nodes[lastNode].flatMap { node in node.kind == .room ? node.refID.flatMap { rooms[$0] } : nil }
         let arrival = target.map { room in
             "Arrive at room \(room.number)\(room.suiteParent.flatMap { rooms[$0] }.map { ", inside \($0.number)" } ?? "")"
         } ?? "Arrive at your destination"

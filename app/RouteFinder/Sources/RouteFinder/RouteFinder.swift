@@ -35,11 +35,11 @@ public struct Endpoint: Sendable, Hashable {
         entranceEdgeID = nil
     }
 
-    public init(starts: [Int], goals: [Int], building: String?) {
+    public init(starts: [Int], goals: [Int], building: String?, isPrivateRoom: Bool = false) {
         maxSnapDistanceM = nil
         place = .nodes(starts: Array(Set(starts)).sorted(), goals: Array(Set(goals)).sorted())
         self.building = building
-        isPrivateRoom = false
+        self.isPrivateRoom = isPrivateRoom
         entranceEdgeID = nil
     }
 }
