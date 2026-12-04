@@ -39,7 +39,7 @@ import Testing
     }
     #expect(abs(drawn - Double(route.path.metrics.distanceMM) / 1000) < 1)
     #expect(route.geometry.allSatisfy { !$0.points.isEmpty })
-    #expect(Set(route.geometry.map(\.floorID)) == [nil, "GGBL-1", "DOW-2"])
+    #expect(Set(route.geometry.map(\.floorID)) == [nil, "GGBL-2", "GGBL-1", "DOW-2"])
 }
 
 @Test func geometryClipsBothEndsOfASingleSplitEdge() throws {

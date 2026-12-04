@@ -1004,15 +1004,17 @@ private func roomsOnRealRoute(_ graph: MapGraph, _ search: RouteSearch) throws -
     #expect(outcome == .blockedByExclusions)
 }
 
-@Test func connectorOutIsBlockedInBothDirections() throws {
+@Test func aBlockedConnectorReroutesOutdoorsInBothDirections() throws {
     let (graph, search) = try loadFinder("A2B_PACKAGE")
-    let connector = try #require(graph.edges.first { $0.kind == .connector })
+    let connector = try #require(graph.edges.first { $0.kind == .connector && $0.refID == "DOW2-GGBL1" })
     let (dow, ggbl) = (try graph.node("DOW-2029"), try graph.node("GGBL-1640"))
     for (from, to) in [(dow, ggbl), (ggbl, dow)] {
         var session = try plan(search, from: room(from), to: room(to))
         try session.start()
-        #expect(try session.reportUnavailable(.edges([connector.edgeID]), origin: room(from), now: at(0), search: search)
-            == .keptRoute(.blockedByExclusions))
+        // Dow's doors leave an outdoor way round.
+        guard case .switched(let route) = try session.reportUnavailable(.edges([connector.edgeID]), origin: room(from), now: at(0), search: search)
+        else { Issue.record("expected an outdoor reroute"); continue }
+        #expect(route.path.metrics.connectors == 0 && !route.usesExcludedEdges)
         #expect(session.constraints.excludedEdges.count == 3)
         #expect(session.spanTravel.isEmpty)
     }
@@ -1043,7 +1045,8 @@ private func roomsOnRealRoute(_ graph: MapGraph, _ search: RouteSearch) throws -
         #expect(route.rerouteReason == .differentEntrance)
         #expect(route.origin == Endpoint(node: entrance.fromNode))
         #expect(route.path.nodeIDs.first == entrance.fromNode)
-        #expect(edgeIDs(route).first != entrance.edgeID)
+        // Another building's door may be the way out again: EECS has no indoor join.
+        if entrance.refID?.hasPrefix("GGBL-") == true { #expect(edgeIDs(route).first != entrance.edgeID) }
     }
 }
 
@@ -1351,7 +1354,9 @@ private func sessionToGGBL() throws -> (session: Session, search: RouteSearch, o
 @Test func standingAtAnotherDoorAdoptsItAsTheDestination() throws {
     var (session, search, _, door) = try sessionToGGBL()
     let (graph, _) = try loadFinder("A2B_PACKAGE")
-    let other = try #require(graph.edges.first { $0.transitionType == .entrance && $0.edgeID != door && !$0.exitOnly })
+    let other = try #require(graph.edges.first {
+        $0.transitionType == .entrance && $0.edgeID != door && !$0.exitOnly && $0.refID?.hasPrefix("GGBL-") == true
+    })
     let origin = ResolvedEndpoint(type: .outdoorPoint, endpoint: Endpoint(node: other.toNode), room: nil)
     #expect(try session.reportUnavailable(.edges([door]), origin: origin, now: at(0), search: search) == .atDestination)
     #expect(session.destination.endpoint.entranceEdgeID == other.edgeID)

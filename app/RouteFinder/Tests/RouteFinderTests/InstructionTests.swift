@@ -22,11 +22,11 @@ private func trips(_ graph: MapGraph, _ finder: RouteSearch) throws -> [RoutePat
     #expect(!texts.contains { $0.contains("Pass through") })
     // The door is one step, after the outdoor walk and before the first hallway.
     let door = try #require(steps.firstIndex { $0.kind == .enterBuilding })
-    #expect(steps[door - 1].floorID == nil && steps[door].floorLabel == "1" && steps[door + 1].floorLabel == "1")
+    #expect(steps[door - 1].floorID == nil && steps[door].floorLabel == "2" && steps[door + 1].floorLabel == "2")
     let connector = try #require(steps.first { $0.kind == .takeConnector })
     #expect(connector.text == "Take the connector into Herbert H. Dow Building, floor 2, the same level as GG Brown Laboratory floor 1")
     #expect(connector.floorLabel == "2")
-    #expect(try #require(steps.first { $0.kind == .enterBuilding }).text.hasSuffix("nter GG Brown Laboratory, floor 1"))
+    #expect(try #require(steps.first { $0.kind == .enterBuilding }).text.hasSuffix("nter GG Brown Laboratory, floor 2"))
     #expect(try #require(steps.last).text == "Arrive at room 2001")
     let outdoor = try #require(steps.first { $0.text.hasPrefix("Continue along the path") })
     #expect(outdoor.landmark == nil && outdoor.floorLabel == nil)

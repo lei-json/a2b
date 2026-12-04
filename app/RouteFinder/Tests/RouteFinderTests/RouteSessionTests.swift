@@ -20,14 +20,15 @@ private func session(to room: String, positioning: NavigationSession.Positioning
 @Test func legsSplitByModeAndFloorAndCoverTheRouteExactly() throws {
     let (trip, _, _) = try session(to: "DOW-2114")
     let route = trip.activeRoute
-    #expect(route.legs.map(\.mode) == [.outdoor, .indoor, .indoor])
-    #expect(route.legs.map(\.floorID) == [nil, "GGBL-1", "DOW-2"])
+    #expect(route.legs.map(\.mode) == [.outdoor, .indoor, .indoor, .indoor])
+    #expect(route.legs.map(\.floorID) == [nil, "GGBL-2", "GGBL-1", "DOW-2"])
     #expect(route.legs.flatMap { Array($0.edgeOccurrences) } == Array(route.path.halfEdges.indices))
     #expect(route.legs.flatMap { Array($0.instructions) } == Array(route.instructions.indices))
     #expect(route.legs.reduce(0) { $0 + $1.timeMS } == route.path.metrics.timeMS)
     #expect(route.legs.reduce(0) { $0 + $1.distanceMM } == route.path.metrics.distanceMM)
     #expect(route.instructions[route.legs[1].instructions.lowerBound].kind == .enterBuilding)
-    #expect(route.instructions[route.legs[2].instructions.lowerBound].kind == .takeConnector)
+    #expect(route.instructions[route.legs[2].instructions.lowerBound].kind == .stairsDown)
+    #expect(route.instructions[route.legs[3].instructions.lowerBound].kind == .takeConnector)
     for leg in route.legs {
         #expect(route.instructions[leg.instructions].allSatisfy { $0.floorID == leg.floorID })
     }
@@ -36,7 +37,7 @@ private func session(to room: String, positioning: NavigationSession.Positioning
 @Test func metricsCountWhatThePathWalks() throws {
     let (trip, _, _) = try session(to: "DOW-2114")
     let metrics = trip.activeRoute.path.metrics
-    #expect((metrics.stairs, metrics.elevators, metrics.connectors) == (0, 0, 1))
+    #expect((metrics.stairs, metrics.elevators, metrics.connectors) == (1, 0, 1))
 
     let (graph, search) = try loadFinder("A2B_FIXTURE")
     let (from, stairsTo, liftTo) = (try graph.node("DOW-101"), try graph.node("DOW-201"), try graph.node("DOW-501"))
@@ -65,7 +66,7 @@ private func session(to room: String, positioning: NavigationSession.Positioning
         #expect(trip.leg == (route.leg(atStep: step).mode == .outdoor ? .outdoor(positioningEnabled: false) : .indoor(positioningEnabled: false)))
         #expect(trip.remainingTimeMS <= previousTime)
         previousTime = trip.remainingTimeMS
-        #expect(trip.isOnFinalIndoorLeg == route.legs[2].instructions.contains(step))
+        #expect(trip.isOnFinalIndoorLeg == route.legs[route.legs.count - 1].instructions.contains(step))
         #expect(trip.offersManualArrival == trip.isOnFinalIndoorLeg)
     }
     #expect(trip.isOnFinalStep && trip.remainingTimeMS == 0)
@@ -185,7 +186,8 @@ private func session(to room: String, positioning: NavigationSession.Positioning
 
 @Test func theWheelchairOptionExplainsATripItCantRoute() throws {
     let (graph, search) = try loadFinder("A2B_PACKAGE")
-    let target = try #require(graph.directory.rooms.first { $0.roomID == "DOW-2114" })
+    // The only public room with no step-free route from here.
+    let target = try #require(graph.directory.rooms.first { $0.roomID == "GGBL-1416" })
     let destination = ResolvedEndpoint(type: .indoorRoom, endpoint: Endpoint(node: target.nodeID), room: target)
     let result = NavigationSession.plan(origin: eastOfGGBL, destination: destination, constraints: Constraints(stepFree: true),
                                         positioning: manual, search: search, now: now)

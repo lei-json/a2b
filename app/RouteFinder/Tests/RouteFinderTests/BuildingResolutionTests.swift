@@ -103,11 +103,13 @@ private enum EntranceTestError: Error { case unresolved }
     #expect(resolver.resolve(text: "Beta", from: Endpoint(node: 999)) == .unresolved(.noReachableEntrance))
 }
 
-@Test func buildingSelectionDoesNotInventDowEntrancesOrUseConnectors() throws {
+@Test func buildingSelectionUsesMarkedEntrancesNotConnectors() throws {
     let (graph, search) = try loadFinder("A2B_PACKAGE")
     let resolver = EndpointResolver(graph: graph, search: search)
     let origin = Endpoint(node: try graph.node("GGBL-1640"))
-    #expect(resolver.resolve(text: "DOW", from: origin) == .unresolved(.noReachableEntrance))
+    guard case .resolved(let dow) = resolver.resolve(text: "DOW", from: origin) else { Issue.record("Dow did not resolve"); return }
+    let door = try #require(dow.endpoint.entranceEdgeID.flatMap { id in graph.edges.first { $0.edgeID == id } })
+    #expect(door.transitionType == .entrance && door.refID?.hasPrefix("DOW-E-") == true)
     #expect(resolver.resolve(buildingID: "missing", from: origin) == .notFound)
 }
 

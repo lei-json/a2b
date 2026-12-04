@@ -81,8 +81,8 @@ public struct EndpointResolver: Sendable {
         aliases = Dictionary(grouping: graph.directory.aliases, by: \.key).mapValues { $0.map(\.roomID) }
         names = Dictionary(grouping: graph.directory.names, by: \.key).mapValues { $0.map(\.buildingID) }
         nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.nodeID, $0) })
-        doors = Dictionary(grouping: graph.nodes.filter { $0.kind == .room && $0.refID != nil }, by: { $0.refID! })
-            .mapValues { $0.map(\.nodeID) }
+        doors = Dictionary(grouping: graph.nodes.compactMap { node in node.kind == .room ? node.refID.map { ($0, node.nodeID) } : nil },
+                           by: \.0).mapValues { $0.map(\.1) }
     }
 
     public func resolve(text: String, other: MapPoint? = nil, from origin: Endpoint? = nil,
