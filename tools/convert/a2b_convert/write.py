@@ -21,6 +21,9 @@ TOOL_VERSION = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read
 ACCEPTED_BUILDING_NAMES = {
         "DOW": ["DOW", "Dow Building", "Herbert Dow", "Herbert H. Dow", "Herbert H. Dow Building"],
         "GGBL": ["GGBL", "GGB", "GG", "GG Brown", "G.G. Brown", "GG Brown Lab", "GG Brown Laboratory"],
+        "BBB": ["BBB", "Beyster", "Beyster Building", "Bob and Betty Beyster", "Bob and Betty Beyster Building"],
+        "EECS": ["EECS", "EECS Building", "Electrical Engineering and Computer Science",
+                 "Electrical Engineering and Computer Science Building"],
     }
 
 def alias_key(alias: str) -> str:
@@ -156,7 +159,7 @@ def fill(con: sqlite3.Connection, path: Path, data: dict, src: Source, build_num
     manifest = {
         "package_version": f"{now:%Y.%m.%d}-{build_number}",
         "schema_version": str(SCHEMA_VERSION),
-        "coverage": "skeletal",
+        "coverage": "mvp",
         "crs": f"EPSG:{EPSG}",
         "buildings": ",".join(row["building_id"] for row in data["buildings"]),
         "built_at": f"{now:%Y-%m-%dT%H:%M:%S}.{now.microsecond // 1000:03d}Z",

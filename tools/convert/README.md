@@ -10,15 +10,15 @@ This tool turns hand-traced indoor floor maps and a reviewed outdoor walkway net
 
 > Tracers draw corridors as lines and rooms, doors and entrances as points, one GeoPackage per floor, plus one `OUTDOOR.gpkg` of sidewalks seeded from OpenStreetMap and reviewed on foot. The converter runs three stages. **Validation** (VCN-1) checks every feature against 23 rules and reports all problems at once. **Alignment** (VCN-2) pairs the two sides of each doorway between buildings. **Graph derivation** (VCN-3) cuts the lines into edges wherever corridors meet or a point attaches, merges cut ends within 1 cm into nodes, gives every room, connector and entrance its own node, and joins the outdoor network to the entrances it ends on. Node and edge ids come from sorting by content, so the same map always gives the same package, byte for byte. The package is checksummed over raw binary values so the Python builder and the Swift app agree exactly, and it only replaces the previous build once every check has passed.
 
-Current output for Dow 2 + GGBL 1 and the outdoor network within 150 m of them:
+Current output for BBB 1, Dow 1–2, GGBL 1–2, EECS 1 and the outdoor network within 150 m of them:
 
 | | Count | Breakdown |
 |---|---|---|
-| Nodes | 695 | 332 junction (261 of them outdoor), 181 attach, 176 room, 2 connector, 4 entrance |
-| Edges | 734 | 257 corridor, 176 spur, 6 transition, 1 doorway connector, 290 outdoor (5.6 km), 4 entrance link |
-| Room rows | 234 | 176 traced rooms plus 58 suite members |
+| Nodes | 1,514 | 494 junction (341 of them outdoor), 504 attach, 456 room, 38 vertical, 4 connector, 18 entrance |
+| Edges | 1,605 | 669 corridor, 456 spur, 60 transition, 14 stair, 5 elevator, 2 doorway connector, 380 outdoor (7.0 km), 19 entrance link |
+| Room rows | 627 | 454 traced rooms (2 of them with a second door) plus 173 suite members |
 
-Building takes about 8 seconds. All 143 tests pass.
+Building takes about 3 seconds. All 151 tests pass.
 
 ## 2. Running it
 
@@ -128,7 +128,7 @@ Worked example: a corridor A–B–C with a side corridor B–D, and a room R tr
 
 **Across floors and finishing:**
 - **Doorways** (`doorways`). One `connector` edge joins the two buildings' connector nodes; R11 rejects the pair if they're more than 1 m apart. A crossing is therefore attach → transition → connector edge → transition → attach, and the router charges 2.5 s per transition.
-- **Verticals** (`verticals`). Stairs join consecutive landings; elevators join every pair of floors. Only synthetic fixtures use these so far.
+- **Verticals** (`verticals`). Stairs join consecutive landings; elevators join every pair of floors. On the real map they join Dow 1–2 and GGBL 1–2.
 - **Stable ids** (`assign_ids`). Nodes are sorted by (outdoor last, file, layer, x, y, kind, traced key), edges by (lower id, higher id, kind, SHA-256 of shape). Outdoor nodes have no floor and sort after every floor's, so outdoor edits never shift an indoor node id. A tie means the same thing was traced twice (R14).
 - **Orientation** (`finish_edge`). Spurs and transitions run attach → feature, so "walking from → to" means *entering* a room, stairwell or connector doorway, but *leaving* the building at an entrance, whose node is the outside end of the door. Every other edge runs from the lower id to the higher, and shapes and bearings follow that direction.
 - **Connectivity** (`connectivity`, R18). Every public room, connector and entrance, and every node on a public outdoor edge, must be in one network over public edges, *respecting one-way edges*. A floor reachable only through a stair landing that locks behind you is rejected, and so is an outdoor island. Messages list at most 10 stranded targets, outdoor ones by coordinates.
@@ -196,7 +196,7 @@ Each entry gives the decision, the reason for it, and the alternative it beat.
 
 **6.9 Schema stability over completeness (D11, D12).**
 - Fields the team decided not to trace (`space_type`, `entrance_class`, `entry`) are written as fixed placeholders. *Why:* making the columns nullable would have changed the app contract and its `schema_version`.
-- A doorway to an untraced building (`GGBL1-EECS2`) is skipped with a warning instead of rejected.
+- A doorway to an untraced floor (`GGBL1-EECS2`, and GGBL 2's to EECS 3) is skipped with a warning instead of rejected. So EECS 1 has no indoor join: every route to or from it goes through an EECS entrance and the outdoor network (`test_every_public_room_reaches_every_other`).
 - Bridge joins are rejected (R15) until one is traced, rather than routed unchecked.
 - The manifest gains an `attribution` key with the OpenStreetMap credit string (ODbL; see `map/plans/osm/LICENSE.md`). It is written on every build, with or without an outdoor file, and the manifest is outside the checksum.
 
@@ -214,7 +214,7 @@ Each entry gives the decision, the reason for it, and the alternative it beat.
 
 | Evidence | What it shows |
 |---|---|
-| 143 tests (`tests/`) | Every R-rule has a fixture breaking exactly that rule. Every graph rule has a positive test: node kinds, snapping, clustering bounds, bends, barriers, doorways, synthetic stairs and elevators, orientation, bearings, stable ids. `test_outdoor.py` adds an outdoor world: an underpass that must not join, shared-vertex T-joins, two lines merging into one entrance, footprint ring orientation, and indoor ids unchanged by the outdoor file. |
+| 151 tests (`tests/`) | Every R-rule has a fixture breaking exactly that rule. Every graph rule has a positive test: node kinds, snapping, clustering bounds, bends, barriers, doorways, synthetic stairs and elevators, orientation, bearings, stable ids. `test_outdoor.py` adds an outdoor world: an underpass that must not join, shared-vertex T-joins, two lines merging into one entrance, footprint ring orientation, and indoor ids unchanged by the outdoor file. |
 | Synthetic fixtures (`tests/fixtures/make_fixtures.py`) | Tests never depend on the real tracing; each builds a tiny world in metres. |
 | Checksum test vector | `checksum_v1.sqlite` hashes to the published value, shared with the Swift tests. |
 | Determinism | Two builds give the same checksum (also run in CI). |
@@ -309,7 +309,7 @@ A: Build the bridge-chain join, trace stairs and elevators on a second floor, su
 - A normal route uses `access = 'public'`. Step-free routes also need `step_free = 1`. Width-limited routes skip an edge whose `min_clear_width_m` is too small; NULL means not surveyed, not wide.
 - Take a transition's cost from `transition_type`.
 - `outdoor` and `entrance_link` edges, and the junctions between them, have NULL `floor_id` and `level`. `covered = 1` means under a roof.
-- Find rooms by `room_id`; a suite member returns its parent's node. A room with several doors has one `room` node per door, all with its `room_id` as `ref_id`; `rooms.node_id` is the first, so route to every node with that `ref_id`. Tracers add a door by pasting a copy of the room point (identical attributes) onto the other corridor; points that differ in any field fail R7. Search through `aliases.alias_key`, normalised the same way (NFKC, lower case, spaces, dots and hyphens removed). Normalisation affects lookup keys only; original room numbers and canonical room IDs are preserved. Ambiguous lookups return all matching room IDs as candidates.
+- Find rooms by `room_id`; a suite member returns its parent's node. A room with several doors has one `room` node per door, all with its `room_id` as `ref_id`; `rooms.node_id` is the first, so route to every node with that `ref_id`. Tracers add a door by pasting a copy of the room point (identical attributes) onto the other corridor; points that differ in any field, or a copy on a hallway line the room already has a door on, fail R7. Search through `aliases.alias_key`, normalised the same way (NFKC, lower case, spaces, dots and hyphens removed). Normalisation affects lookup keys only; original room numbers and canonical room IDs are preserved. Ambiguous lookups return all matching room IDs as candidates.
 
 **Draw and announce:**
 - Draw each floor's PNG over `floors.image_left/bottom/right/top`, and paths from `edges.shape`, reversed when walked to → from.

@@ -12,7 +12,7 @@ from a2b_convert.write import alias_key, alias_rows
 MANIFEST_FORMAT = {
     "package_version": r"\d{4}\.\d{2}\.\d{2}-\d+",
     "schema_version": r"1",
-    "coverage": r"skeletal",
+    "coverage": r"mvp",
     "crs": r"EPSG:32617",
     "buildings": r"DOW,GGBL",
     "built_at": r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z",

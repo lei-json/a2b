@@ -304,7 +304,7 @@ Trace against `map/plans/warped/<floor>.tif`, or `_full.tif` near shared walls (
 
 Add a point on the hallway outside each main door, snapped to the segment. Type the room number exactly as on the sign, then suite members. Room numbers are unique per building.
 
-**A room with more than one public door** (lecture halls, labs opening onto two corridors) gets one point per door. Select the room's point, Ctrl+C, Ctrl+V into the same `rooms` layer, then move the copy onto the other corridor with the Vertex Tool, snapped to the segment. The copies must match in every field: R7 reads points with the same number but any other difference (display_name, aliases, suite_members, floor) as two rooms sharing a number. Doors on a different floor are not supported. Rooms already traced on Dow 2 and GGBL 1 can gain doors the same way, with nothing else to redo.
+**A room with more than one public door** (lecture halls, labs opening onto two corridors) gets one point per door. Select the room's point, Ctrl+C, Ctrl+V into the same `rooms` layer, then move the copy onto the other corridor with the Vertex Tool, snapped to the segment. The copies must match in every field: R7 reads points with the same number but any other difference (display_name, aliases, suite_members, floor) as two rooms sharing a number. Each copy must also sit on a different hallway line: a copy on a line the room already has a door on is read as the room typed twice. If both doors open onto one traced line, split the line at a junction between them. Doors on a different floor are not supported. Rooms already traced on Dow 2 and GGBL 1 can gain doors the same way, with nothing else to redo.
 
 The router reaches the room through whichever door is nearer. The room is public when any of its doors is on a public corridor (D11 per door).
 
@@ -400,7 +400,7 @@ The area grows from 18.8 ha to 25.0 ha. Re-importing all of it would duplicate t
 4. A test that every `buildings.csv` row has `ACCEPTED_BUILDING_NAMES`.
 5. `tools/convert/README.md`: counts and limitations.
 6. **Rooms with several doors (done, Dec 1).** No schema change: each door point already becomes its own `room` node whose `ref_id` is the room's `room_id`.
-   - `validate.py` R7 counts a room's identical points once; points with the same number that differ in any field still reject.
+   - `validate.py` R7 counts a room's identical points once when each is on a different hallway line; points with the same number that differ in any field, or share a line, still reject.
    - `graph.py` `merged_doors` keeps one `rooms` row per room. `rooms.node_id` is the first door in the build's point order. `access` is `public` when any door is.
    - Tests: `test_second_door_is_a_second_room_node_on_one_room_row`, `test_one_public_door_makes_the_room_public`. The `R7 repeated room` case now repeats a number with a different `display_name`.
    - The README's consumer notes say to route to every `room` node with the room's `ref_id`.

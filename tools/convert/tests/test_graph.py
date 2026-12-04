@@ -140,7 +140,7 @@ def test_facing_rooms_share_an_attach_node(tmp_path):
 
 def test_second_door_is_a_second_room_node_on_one_room_row(tmp_path):
     world = clean()
-    world["DOW_2"].append(room(15, 0, "2150"))
+    world["DOW_2"].append(room(10, 8, "2150"))
     con = built(tmp_path, world)
     doors = con.execute("SELECT node_id FROM nodes WHERE kind = 'room' AND ref_id = 'DOW-2150' ORDER BY x").fetchall()
     rows = con.execute("SELECT node_id FROM rooms WHERE room_id = 'DOW-2150'").fetchall()
