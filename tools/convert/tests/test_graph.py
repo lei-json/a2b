@@ -138,6 +138,21 @@ def test_facing_rooms_share_an_attach_node(tmp_path):
     assert len(froms) == 1 and con.execute("SELECT count(*) FROM nodes WHERE kind = 'room'").fetchone()[0] == 2
 
 
+def test_second_door_is_a_second_room_node_on_one_room_row(tmp_path):
+    world = clean()
+    world["DOW_2"].append(room(10, 8, "2150"))
+    con = built(tmp_path, world)
+    doors = con.execute("SELECT node_id FROM nodes WHERE kind = 'room' AND ref_id = 'DOW-2150' ORDER BY x").fetchall()
+    rows = con.execute("SELECT node_id FROM rooms WHERE room_id = 'DOW-2150'").fetchall()
+    assert len(doors) == 2 and rows == [doors[0]]
+
+
+def test_one_public_door_makes_the_room_public(tmp_path):
+    world = {"DOW_2": [hall((0, 0), (10, 0)), hall((10, 0), (20, 0), access="private"), room(5, 0, "2101"), room(15, 0, "2101")]}
+    con = built(tmp_path, world)
+    assert con.execute("SELECT access FROM rooms WHERE room_id = 'DOW-2101'").fetchone()[0] == "public"
+
+
 def test_same_coordinates_on_two_floors_stay_separate(tmp_path):
     world = clean()
     world["DOW_2"].append(hall((50, 50), (60, 50)))

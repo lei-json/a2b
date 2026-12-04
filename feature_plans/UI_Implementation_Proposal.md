@@ -391,6 +391,40 @@ These values come from the prototype's stylesheet, which the board uses, so the 
 | Route time, time left | 40 pt bold, 30 pt bold |
 | Main button height | 51 pt on Route, 47 pt on Navigate |
 
+## 15. Usability evidence
+
+The design follows `Usability Test Results.pptx`: four participants ran 17 tasks on the Figma Make prototype. 57 of 68 attempts succeeded, but only 8 of the 17 tasks were completed by every participant. Each problem below comes from the deck's task table or its "Changes to UI/UX Design" slides, numbered here as Change 1–7.
+
+**Findings that shaped the app:**
+
+| Finding | Evidence | Decision in this proposal |
+|---|---|---|
+| Finding, comparing and choosing routes took too many steps | Tasks 1, 4 and 5: 3/4 each. Task 1 took 4 clicks, against 3 expected | Route is one map with one sheet holding options, explanations and presets (Change 1). Fastest is preselected, so Task 1 needs no preset tap |
+| The Preferences screen and "Edit wording" confused people | Task 6: 7 clicks, against 3 expected. Task 7: 2/4 | The sheet keeps two chips and drops the typed-preference flow. The deck's fix of editing the text in place (Change 2) stays in Figma, because there's no backend for typed preferences |
+| "Step-free" was overlooked, and "Fewer floor changes" was mistaken for wheelchair access | Task 8: 3/4 | The toggle is called "Wheelchair accessible", and any option that uses a stepped edge says "Not wheelchair accessible" (slide 14). The presets are named Fastest, Balanced and Stay Indoors, so none of them sounds like an accessibility setting |
+| "Path blocked" was hidden under "More", and two different "More" buttons showed different things | Task 13: 3/4, 8 clicks against 4 expected | Navigate has one visible "Something wrong?" button, which leads to "Path blocked" and then the step that's blocked (Changes 3 and 6). There's no second menu. Blocked edges draw in red, so it's clear the report took effect |
+| "End trip" was hidden in a menu | Task 17: 4 clicks, against 3 expected | "End trip" sits on the Navigate panel itself (Change 3). A single confirmation guards it, because the button is now easy to hit by accident |
+| The Directions tab was overlooked | Task 12: 2/4 | No tab. Tapping the step banner expands the remaining steps (Change 5). Outdoor steps also show "Next: Turn left", so the next step can be read without opening anything |
+| "Resume directions" read as restarting the trip | Task 16: 3/4, and one participant gave up after 22 clicks | The button on Arrival says "Not here? Continue directions" (Change 4), and it returns to the last step without replanning |
+| Participants didn't know how the app knew where they were indoors | Post-test questionnaire | Indoors there's no live dot, only a marker on the last completed step. The card says "Last confirmed: near 1370", and the button says "I'm near 1370", so it's clear that a tap moves the step. Outdoors, "Waiting for GPS" shows when there's no fresh fix. The map draws the real floorplans in place of the prototype's schematic (Change 7) |
+
+**Things that tested well and stay:**
+
+| Task | Result | Kept as |
+|---|---|---|
+| 3: Identify buildings and floors | 4/4, 0 clicks | Steps name the building and `floorLabel`, such as "GG Brown Laboratory floor 1" |
+| 9: Start the recommended route | 4/4 | Go on the Route sheet |
+| 11: Identify last confirmed location | 4/4 | "Last confirmed" line on the indoor step card |
+| 14: Correct current location | 4/4 | "I'm somewhere else", with rooms and doors |
+| 15: Confirm arrival | 4/4 | "I've arrived" on the last step |
+
+**Where this proposal differs from the deck:**
+
+- **Detour preview (Change 6):** the deck shows the detour and its added time before the user confirms it. The app switches at once and shows the change in time as a notice, because rerouting now runs synchronously and Task 13 was already twice the expected clicks. That keeps a report at three taps (Something wrong?, Path blocked, the step), under the 4 clicks expected for Task 13, and still shows the new time.
+- **"Help" label:** slide 15 renames "More" to "Help", and the later Change 3 slide uses "Something wrong?". The app follows the later slide, which describes the reason the user is looking for it.
+- **Resume after reopening (Task 10, 4/4):** this tested well, but the app doesn't build it, since NAV-2 is deferred and the video is a controlled recording (section 13).
+- **Typed preferences (Tasks 6–7):** the deck's fix is shown in Figma only, as above.
+
 ## Decided
 
 - **Design source:** the Figma board, with the values in section 14 copied here.

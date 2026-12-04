@@ -87,8 +87,8 @@ final class TripModel {
     @ObservationIgnored let search: RouteSearch
     @ObservationIgnored let resolver: EndpointResolver
     @ObservationIgnored let edgesByID: [Int: MapStore.Edge]
-    /// The four GGBL doors, named as `suggestions` names them. The IDs are never shown.
-    @ObservationIgnored let doors: [(label: String, entranceID: String)]
+    /// Each building's doors, named as `suggestions` names them. The IDs are never shown.
+    @ObservationIgnored let doors: [String: [(label: String, entranceID: String)]]
     @ObservationIgnored private let launch: LaunchOptions
 
     private(set) var inputs = TripInputs()
@@ -124,12 +124,7 @@ final class TripModel {
         self.resolver = resolver
         self.launch = launch
         edgesByID = Dictionary(uniqueKeysWithValues: graph.edges.map { ($0.edgeID, $0) })
-        let nodesByID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.nodeID, $0) })
-        doors = resolver.suggestions(for: "GG Brown", includingEntrances: true, limit: .max).compactMap { suggestion in
-            guard case .entrance(let label, let endpoint) = suggestion, case .nodes(let starts, _) = endpoint.endpoint.place,
-                  let entranceID = starts.first.flatMap({ nodesByID[$0]?.refID }) else { return nil }
-            return (label, entranceID)
-        }
+        doors = Dictionary(grouping: resolver.entrances(), by: \.buildingID).mapValues { $0.map { ($0.label, $0.entranceID) } }
     }
 
     // MARK: Derived state
@@ -196,8 +191,8 @@ final class TripModel {
         graph.directory.buildings.first { $0.buildingID == id }?.name ?? id
     }
 
-    /// Public rooms and GG Brown only: `suggestions` also returns Dow, whose building destination fails because it has
-    /// no exterior doors, and all 14 private rooms. A start from a building would be a start from a door, which is cut,
+    /// Public rooms and buildings with exterior doors only: `suggestions` also returns private rooms, and a building with
+    /// no door would fail as a destination. A start from a building would be a start from a door, which is cut,
     /// so the start picker keeps rooms only and lists them all before anything is typed.
     func searchResults(for query: String, mode: SearchMode) -> [SearchSuggestion] {
         if mode != .destination, query.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -206,7 +201,7 @@ final class TripModel {
         let visible = resolver.suggestions(for: query, limit: .max).filter { suggestion in
             switch suggestion {
             case .room(let room): !room.isPrivate
-            case .building(let building): mode == .destination && building.buildingID == "GGBL"
+            case .building(let building): mode == .destination && doors[building.buildingID] != nil
             case .entrance: false
             }
         }

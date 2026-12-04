@@ -227,8 +227,12 @@ struct SomewhereElseList: View {
         model.session.map { session in session.routeLandmarks.filter { $0 != session.destination.room } } ?? []
     }
 
-    /// On a building trip every door returns "You're already at your destination".
-    private var showsDoors: Bool { model.session?.destination.type == .indoorRoom }
+    /// The destination building's doors only. On a building trip every door returns "You're already at your destination".
+    private var doors: [(label: String, entranceID: String)] {
+        guard let session = model.session, session.destination.type == .indoorRoom,
+              let building = session.destination.room?.buildingID else { return [] }
+        return model.doors[building] ?? []
+    }
 
     var body: some View {
         List {
@@ -241,9 +245,9 @@ struct SomewhereElseList: View {
                     .foregroundStyle(.ink)
                 }
             }
-            if showsDoors {
+            if !doors.isEmpty {
                 Section("Different door") {
-                    ForEach(model.doors, id: \.entranceID) { door in
+                    ForEach(doors, id: \.entranceID) { door in
                         Button(door.label) {
                             model.rerouteFromDoor(door.entranceID)
                             close()

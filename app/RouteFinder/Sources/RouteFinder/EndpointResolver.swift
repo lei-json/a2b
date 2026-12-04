@@ -70,6 +70,9 @@ public struct EndpointResolver: Sendable {
     let aliases: [String: [String]]
     let names: [String: [String]]
     let nodes: [Int: Node]
+    /// Every door of a room: each traced door point is a room node carrying the room's id, and `rooms.node_id` names
+    /// only the first.
+    let doors: [String: [Int]]
 
     public init(graph: MapGraph, search: RouteSearch) {
         self.graph = graph
@@ -78,6 +81,8 @@ public struct EndpointResolver: Sendable {
         aliases = Dictionary(grouping: graph.directory.aliases, by: \.key).mapValues { $0.map(\.roomID) }
         names = Dictionary(grouping: graph.directory.names, by: \.key).mapValues { $0.map(\.buildingID) }
         nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.nodeID, $0) })
+        doors = Dictionary(grouping: graph.nodes.compactMap { node in node.kind == .room ? node.refID.map { ($0, node.nodeID) } : nil },
+                           by: \.0).mapValues { $0.map(\.1) }
     }
 
     public func resolve(text: String, other: MapPoint? = nil, from origin: Endpoint? = nil,
@@ -164,20 +169,25 @@ public struct EndpointResolver: Sendable {
                 + (buildingKeys[room.buildingID] ?? []).flatMap { [$0 + number, number + $0] }
             return keys.filter { $0.hasPrefix(key) }.map(\.count).min().map { ($0, room) }
         }.sorted { ($0.length, $0.room.roomID) < ($1.length, $1.room.roomID) }.map(\.room)
+        let matchedIDs = Set(matched.map(\.buildingID))
+        let entrances = !includingEntrances ? []
+            : self.entrances { matchedIDs.contains($0) || "entrance".hasPrefix(key) }.map { SearchSuggestion.entrance(label: $0.label, $0.endpoint) }
+        return Array((matched.map(SearchSuggestion.building) + entrances + rooms.map(SearchSuggestion.room)).prefix(limit))
+    }
+
+    /// Every door of the buildings `include` accepts, in node order, named after the nearest public room on its floor.
+    public func entrances(where include: (_ buildingID: String) -> Bool = { _ in true })
+        -> [(buildingID: String, entranceID: String, label: String, endpoint: ResolvedEndpoint)] {
         let displayNames = Dictionary(uniqueKeysWithValues: graph.directory.buildings.map { ($0.buildingID, $0.name) })
         let floors = Dictionary(uniqueKeysWithValues: graph.floors.map { ($0.floorID, $0.buildingID) })
         let publicRooms = graph.directory.rooms.filter { !$0.isPrivate && $0.suiteParent == nil }
-        let matchedIDs = Set(matched.map(\.buildingID))
-        let entrances = !includingEntrances ? [] : graph.nodes.filter { node in
-            guard node.kind == .entrance, let building = node.floorID.flatMap({ floors[$0] }) else { return false }
-            return matchedIDs.contains(building) || "entrance".hasPrefix(key)
-        }.compactMap { node -> SearchSuggestion? in
-            guard let building = node.floorID.flatMap({ floors[$0] }) else { return nil }
+        return graph.nodes.compactMap { node in
+            guard node.kind == .entrance, let entranceID = node.refID, let building = node.floorID.flatMap({ floors[$0] }),
+                  include(building) else { return nil }
             let near = nearestRoom(to: node, among: publicRooms.filter { $0.floorID == node.floorID }, nodes: nodes)
-            return .entrance(label: "\(displayNames[building] ?? building) entrance\(near.map { " near room \($0.number)" } ?? "")",
-                             ResolvedEndpoint(type: .outdoorPoint, endpoint: Endpoint(node: node.nodeID), room: nil))
+            return (building, entranceID, "\(displayNames[building] ?? building) entrance\(near.map { " near room \($0.number)" } ?? "")",
+                    ResolvedEndpoint(type: .outdoorPoint, endpoint: Endpoint(node: node.nodeID), room: nil))
         }
-        return Array((matched.map(SearchSuggestion.building) + entrances + rooms.map(SearchSuggestion.room)).prefix(limit))
     }
 
     public func resolve(roomID: String, from origin: Endpoint? = nil,
@@ -193,8 +203,11 @@ public struct EndpointResolver: Sendable {
         guard room.suiteParent == nil || parent != nil, nodes[parent?.nodeID ?? room.nodeID] != nil else {
             return .unresolved(.roomLocationUnavailable)
         }
+        let owner = parent ?? room
+        let entries = doors[owner.roomID] ?? [owner.nodeID]
         return .resolved(ResolvedEndpoint(type: .indoorRoom,
-            endpoint: Endpoint(node: parent?.nodeID ?? room.nodeID, isPrivateRoom: room.isPrivate || parent?.isPrivate == true),
+            endpoint: Endpoint(starts: entries, goals: entries, building: nil,
+                               isPrivateRoom: room.isPrivate || parent?.isPrivate == true),
             room: room))
     }
 

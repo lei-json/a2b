@@ -151,17 +151,21 @@ extension RoutePath {
         let firstNode = nodeIDs.first ?? 0, lastNode = nodeIDs.last ?? 0
         let steps = Self.mergingShortSteps(drafts).map { draft -> RouteInstruction in
             let end = nodeIDs[(draft.occurrences.last ?? -1) + 1]
-            let room = landmark(endingAt: end)
+            // A walk up to a door ends on the entrance node, which carries the building's floor while standing outside.
+            let outdoors = draft.occurrences.last.flatMap { edges[halfEdges[$0].edgeID] }
+                .map { $0.kind == .outdoor || $0.kind == .entranceLink } ?? false
+            let endFloor = outdoors ? nil : floor(end)
+            let room = outdoors ? nil : landmark(endingAt: end)
             let toward = room.map(\.number).flatMap { number -> String? in
                 draft.kind.isTurn ? " toward room \(number)" : draft.kind == .proceed ? " to room \(number)" : nil
             }
             return RouteInstruction(kind: draft.kind, text: draft.text + (toward ?? ""), edgeOccurrences: draft.occurrences,
                                     distanceM: Int((Double(draft.lengthMM) / 5000).rounded()) * 5,
                                     timeMS: draft.occurrences.reduce(0) { $0 + segmentTimesMS[$1] },
-                                    floorLabel: floor(end)?.label, floorID: floor(end)?.floorID, landmark: room)
+                                    floorLabel: endFloor?.label, floorID: endFloor?.floorID, landmark: room)
         }
         let rooms = Dictionary(grouping: graph.directory.rooms, by: \.roomID).compactMapValues(\.first)
-        let target = destination ?? graph.directory.rooms.first { $0.nodeID == lastNode && $0.suiteParent == nil }
+        let target = destination ?? nodes[lastNode].flatMap { node in node.kind == .room ? node.refID.flatMap { rooms[$0] } : nil }
         let arrival = target.map { room in
             "Arrive at room \(room.number)\(room.suiteParent.flatMap { rooms[$0] }.map { ", inside \($0.number)" } ?? "")"
         } ?? "Arrive at your destination"

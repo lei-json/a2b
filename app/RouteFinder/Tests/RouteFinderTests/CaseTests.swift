@@ -34,9 +34,9 @@ func handWorkedFixtureCost(from: String, to: String, cost: Int, uses kind: Edge.
 @Test func unresolvedEndpoints() throws {
     let (graph, finder) = try loadFinder("A2B_PACKAGE")
     let room = Endpoint(node: try graph.node("GGBL-1640"))
-    #expect(finder.baselineRoute(from: room, to: finder.buildingEndpoint("EECS"), constraints: none) == .unresolvedEndpoint)
+    #expect(finder.baselineRoute(from: room, to: finder.buildingEndpoint("NOPE"), constraints: none) == .unresolvedEndpoint)
     #expect(finder.baselineRoute(from: room, to: Endpoint(node: 999_999), constraints: none) == .unresolvedEndpoint)
-    // Dow has no traced entrance, but its connector to GGBL gives it a goal.
+    // Dow's doors give it a goal.
     #expect(finder.baselineRoute(from: room, to: finder.buildingEndpoint("DOW"), constraints: none).path != nil)
 }
 

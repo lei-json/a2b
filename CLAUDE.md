@@ -27,3 +27,4 @@
 
 - **Semantic Variables**: Name elements by functional, system-level purpose—-never implementation details. Per Swift naming scheme, names should read as nouns, not meaningless tags. Match existing style, even if you’d do it differently.
 - **Strategic Comments**: Document exclusively why an algorithm exists. Never comment on what syntax does. Don’t remove existing comments, leave them dangling if matching code removed.
+- **Anti/legacy patterns**: Avoid the legacy patterns described in AGENTS.pdf.

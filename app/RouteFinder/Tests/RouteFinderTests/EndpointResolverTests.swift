@@ -303,3 +303,18 @@ func endpointResolverCoordinateProjection(latitude: Double, longitude: Double, x
     #expect(search.buildingEndpoint("A").place == .nodes(starts: [5, 7], goals: [5, 7]))
     #expect(search.buildingEndpoint("B").place == .nodes(starts: [8, 13, 18], goals: [8, 13]))
 }
+
+@Test func roomWithTwoDoorsRoutesToTheNearerOne() throws {
+    let base = resolverGraph()
+    let secondDoor = Node(nodeID: 29, kind: .room, floorID: "B-1", level: 1, x: 22, y: 5, refID: "B-101")
+    let spur = try base.edge(10).with(edgeID: 29, toNode: 29)
+    let graph = MapGraph(nodes: base.nodes + [secondDoor], edges: base.edges + [spur], floors: base.floors,
+                         landings: base.landings, checksum: base.checksum, directory: base.directory, crs: base.crs)
+    let resolver = try makeResolver(graph)
+    guard case .resolved(let result) = resolver.resolve(roomID: "B-101") else { Issue.record("unresolved"); return }
+    #expect(result.endpoint == Endpoint(starts: [15, 29], goals: [15, 29], building: nil))
+    let path = try #require(resolver.search.baselineRoute(from: Endpoint(node: 3), to: result.endpoint,
+                                                           constraints: Constraints()).path)
+    #expect(path.nodeIDs.last == 29)
+    #expect(path.instructions(in: graph).last?.text == "Arrive at room 101")
+}

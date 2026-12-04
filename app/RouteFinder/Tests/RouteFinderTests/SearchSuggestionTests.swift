@@ -39,12 +39,12 @@ private func rooms(_ results: [SearchSuggestion]) -> [Room] {
         results.compactMap { if case .entrance(let label, let endpoint) = $0 { (label, endpoint) } else { nil } }
     }
     #expect(entrances(resolver.suggestions(for: "ggbl")).isEmpty)
-    let doors = entrances(resolver.suggestions(for: "ggbl", includingEntrances: true))
-    #expect(doors.count == 4)
+    let doors = entrances(resolver.suggestions(for: "ggbl", includingEntrances: true, limit: .max))
+    #expect(doors.count == 9)
     #expect(doors.allSatisfy { $0.0.hasPrefix("GG Brown Laboratory entrance near room ") && !$0.0.contains("GGBL-") })
-    #expect(Set(doors.map(\.0)).count == 4)
-    #expect(entrances(resolver.suggestions(for: "entr", includingEntrances: true)).count == 4)
-    #expect(entrances(resolver.suggestions(for: "dow", includingEntrances: true)).isEmpty)
+    #expect(Set(doors.map(\.0)).count == 9)
+    #expect(entrances(resolver.suggestions(for: "entr", includingEntrances: true, limit: .max)).count == 18)
+    #expect(entrances(resolver.suggestions(for: "dow", includingEntrances: true)).count == 2)
 
     let (_, search) = try loadFinder("A2B_PACKAGE")
     let goal = Endpoint(node: try graph.node("DOW-2114"))

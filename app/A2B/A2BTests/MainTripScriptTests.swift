@@ -6,7 +6,7 @@ import Testing
 
 /// The main trip's video script, headless, through `TripModel`. The only app test: it runs the same intents the screens send.
 @Test func mainTripVideoScript() async throws {
-    let model = try TripModel(launch: LaunchOptions(arguments: ["--start", "276335,4685821"]))
+    let model = try TripModel(launch: LaunchOptions(arguments: ["--start", "276339.9,4685831.3"]))
     model.beginLocating()
     // GPS picks no start until the user says they're outdoors.
     #expect(model.screen == .start)
@@ -26,12 +26,12 @@ import Testing
     #expect(model.screen == .home)
     #expect(model.startStatus == .chosen)
 
-    // Search: "dow 21" finds 2114; private rooms and Dow never show; a query with no match is empty.
+    // Search: "dow 21" finds 2114; private rooms never show, Dow does now it has doors; a query with no match is empty.
     let results = model.searchResults(for: "dow 21", mode: .destination)
     let room = try #require(results.first { if case .room(let room) = $0 { room.number == "2114" } else { false } })
     #expect(model.searchResults(for: "zzz", mode: .destination).isEmpty)
     #expect(model.searchResults(for: "1156", mode: .destination).isEmpty)
-    #expect(!model.searchResults(for: "dow", mode: .destination).contains { if case .building = $0 { true } else { false } })
+    #expect(model.searchResults(for: "dow", mode: .destination).contains { if case .building = $0 { true } else { false } })
 
     model.pickDestination(room)
     #expect(model.screen == .route)
@@ -40,23 +40,26 @@ import Testing
     #expect(model.canGo)
     #expect(model.options.count == 1)
     let fastest = try #require(model.session?.activeRoute)
-    #expect(fastest.path.metrics.timeMS.clockText == "3:43")
-    #expect(fastest.path.metrics.outdoorTimeMS.clockText == "1:48")
+    #expect(fastest.path.metrics.timeMS.clockText == "3:50")
+    #expect(fastest.path.metrics.outdoorTimeMS.clockText == "1:55")
 
     // Balanced to show the options, then back to Fastest before Go.
     model.setPreset(.balanced)
     await model.plan()
-    #expect(model.options.count == 2)
+    #expect(model.options.count == 3)
     model.setPreset(.fastest)
     await model.plan()
     #expect(model.options.count == 1)
 
-    // Wheelchair fails from this start: it keeps its message and goes back to its old value.
+    // Wheelchair plans from this start, because the new doors are step-free; then back off before Go.
     model.setWheelchair(true)
     await model.plan()
-    #expect(model.planMessage != nil)
-    #expect(!model.inputs.wheelchair)
+    #expect(model.planMessage == nil)
+    #expect(model.inputs.wheelchair)
     #expect(model.session != nil)
+    model.setWheelchair(false)
+    await model.plan()
+    #expect(model.options.count == 1)
 
     model.go()
     #expect(model.screen == .navigate)

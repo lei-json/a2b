@@ -42,7 +42,8 @@ let repositoryRoot = URL(filePath: #filePath).deletingLastPathComponent().append
             Issue.record("room did not resolve: \(room.roomID)"); continue
         }
         #expect(resolved.room == room)
-        #expect(resolved.endpoint == Endpoint(node: room.nodeID, isPrivateRoom: room.isPrivate))
+        let doors = graph.nodes.filter { $0.kind == .room && $0.refID == (room.suiteParent ?? room.roomID) }.map(\.nodeID)
+        #expect(resolved.endpoint == Endpoint(starts: doors, goals: doors, building: nil, isPrivateRoom: room.isPrivate))
     }
     for alias in graph.directory.aliases {
         switch resolver.resolve(text: alias.key) {

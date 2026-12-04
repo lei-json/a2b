@@ -19,7 +19,7 @@
          <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A2B000000000000000000011" BuildableName="A2B.app" BlueprintName="A2B" ReferencedContainer="container:A2B.xcodeproj"/>
       </BuildableProductRunnable>
       <CommandLineArguments>
-         <CommandLineArgument argument="--start 276335,4685821" isEnabled="NO"/>
+         <CommandLineArgument argument="--start 276339.9,4685831.3" isEnabled="NO"/>
          <CommandLineArgument argument="--walk main" isEnabled="NO"/>
          <CommandLineArgument argument="--log-walk" isEnabled="NO"/>
       </CommandLineArguments>
