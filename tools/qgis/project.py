@@ -1,5 +1,5 @@
 """Prepares map/a2b_tracing.qgz for tracing, so no layer is added, renamed or styled by hand. Run with QGIS closed:
-    conda run -n a2b python tools/qgis/project.py setup            every floor in floors.csv, its image, the footprints
+    conda run -n a2b python tools/qgis/project.py setup            every floor in floors.csv, its image, the footprints, the destination pins
     conda run -n a2b python tools/qgis/project.py focus EECS 2     before tracing a floor
     conda run -n a2b python tools/qgis/project.py park EECS 2      to take an unfinished floor out of the build
 setup puts untraced floors in map/gpkg/untraced/, which the converter does not read, because it rejects a floor with no
@@ -133,6 +133,73 @@ def add_footprints() -> None:
     outdoor.Close()
 
 
+def add_destinations(root: ET.Element) -> None:
+    """CX-A2 pins: one per building without an indoor map, at the main door its route ends at (plan 5.3)."""
+    outdoor = ogr.Open(str(new_floor.GPKG / "OUTDOOR.gpkg"), 1)
+    if outdoor.GetLayerByName("destinations") is None:
+        pins = outdoor.CreateLayer("destinations", outdoor.GetLayer("footprints").GetSpatialRef(), ogr.wkbPoint,
+                                   ["FID=fid"])
+        code = ogr.FieldDefn("building_code", ogr.OFTString)
+        code.SetWidth(10)
+        # Enforced in the file, not only the form: R24 allows one pin per building, and an unnamed pin is useless.
+        code.SetNullable(False)
+        code.SetUnique(True)
+        pins.CreateField(code)
+    outdoor.Close()
+    traced = layers(root)
+    if "OUTDOOR — destinations" in traced:
+        return
+    footprints = traced["OUTDOOR — footprints"]
+    # The footprints layer has the same two fields; the entrance marker and room labels supply point styling.
+    layer = copy.deepcopy(footprints)
+    layer_id = f"destinations_{str(uuid.uuid4()).replace('-', '_')}"
+    layer.attrib |= {"geometry": "Point", "wkbType": "Point", "labelsEnabled": "1", "readOnly": "0"}
+    layer.find("id").text, layer.find("layername").text = layer_id, "OUTDOOR — destinations"
+    layer.find("datasource").text = source(new_floor.GPKG / "OUTDOOR.gpkg", "destinations")
+    for stale in ("extent", "wgs84extent"):
+        layer.remove(layer.find(stale))
+    position = list(layer).index(layer.find("renderer-v2"))
+    layer.remove(layer.find("renderer-v2"))
+    renderer = copy.deepcopy(traced["GGBL1_entrances"].find("renderer-v2"))
+    for option in renderer.iter("Option"):
+        match option.get("name"):
+            case "name" if option.get("value") == "circle": option.set("value", "star")
+            case "size": option.set("value", "4")
+            case "color": option.set("value", "227,26,28,255,rgb:0.8901961,0.1019608,0.1098039,1")
+    labeling = copy.deepcopy(traced["GGBL1_rooms"].find("labeling"))
+    labeling.find(".//text-style").set("fieldName", "building_code")
+    layer.insert(position, renderer)
+    layer.insert(position + 2, labeling)
+    widget = next(field for field in layer.iterfind("fieldConfiguration/field")
+                  if field.get("name") == "building_code").find("editWidget")
+    widget.set("type", "ValueRelation")
+    config = widget.find("config/Option")
+    config.set("type", "Map")
+    for name, kind, value in (("AllowMulti", "bool", "false"), ("AllowNull", "bool", "false"),
+                              ("FilterExpression", "QString", ""), ("Key", "QString", "building_code"),
+                              ("Layer", "QString", footprints.findtext("id")),
+                              ("LayerName", "QString", "OUTDOOR — footprints"),
+                              ("LayerProviderName", "QString", "ogr"),
+                              ("LayerSource", "QString", footprints.findtext("datasource")),
+                              ("NofColumns", "int", "1"), ("OrderByValue", "bool", "true"),
+                              ("UseCompleter", "bool", "false"), ("Value", "QString", "building_code")):
+        ET.SubElement(config, "Option", {"name": name, "type": kind, "value": value})
+    next(constraint for constraint in layer.iterfind("constraints/constraint")
+         if constraint.get("field") == "building_code").attrib |= {
+        "constraints": "3", "notnull_strength": "1", "unique_strength": "1"}
+    root.find("projectlayers").append(layer)
+    tree = root.find("layer-tree-group")
+    above = next(i for i, node in enumerate(tree) if node.get("id") == footprints.findtext("id"))
+    node = ET.Element("layer-tree-layer", {
+        "checked": "Qt::Checked", "expanded": "0", "id": layer_id, "legend_exp": "", "legend_split_behavior": "0",
+        "name": "OUTDOOR — destinations", "patch_size": "-1,-1", "providerKey": "ogr",
+        "source": layer.find("datasource").text})
+    ET.SubElement(ET.SubElement(node, "customproperties"), "Option")
+    tree.insert(above, node)
+    ET.SubElement(root.find("snapping-settings/individual-layer-settings"), "layer-setting", {
+        "enabled": "0", "id": layer_id, "maxScale": "0", "minScale": "0", "tolerance": "0.5", "type": "3", "units": "2"})
+
+
 def setup(root: ET.Element) -> None:
     UNTRACED.mkdir(exist_ok=True)
     groups = {group.get("name") for group in root.iterfind("layer-tree-group/layer-tree-group")}
@@ -148,6 +215,7 @@ def setup(root: ET.Element) -> None:
         if default.get("field") in OUTDOOR_DEFAULTS:
             default.set("expression", OUTDOOR_DEFAULTS[default.get("field")])
     add_footprints()
+    add_destinations(root)
 
 
 def repoint(root: ET.Element, prefix: str, path: Path) -> None:
