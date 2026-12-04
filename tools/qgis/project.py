@@ -1,6 +1,7 @@
 """Prepares map/a2b_tracing.qgz for tracing, so no layer is added, renamed or styled by hand. Run with QGIS closed:
-    conda run -n a2b python tools/qgis/project.py setup            once: every floor in floors.csv, and the footprints
+    conda run -n a2b python tools/qgis/project.py setup            every floor in floors.csv, its image, the footprints
     conda run -n a2b python tools/qgis/project.py focus EECS 2     before tracing a floor
+    conda run -n a2b python tools/qgis/project.py park EECS 2      to take an unfinished floor out of the build
 setup puts untraced floors in map/gpkg/untraced/, which the converter does not read, because it rejects a floor with no
 hallways (R1). focus moves that floor into map/gpkg/, where the build sees it.
 """
@@ -91,6 +92,31 @@ def add_group(root: ET.Element, building: str, label: str) -> None:
     tree.insert(1 + max(i for i, child in enumerate(tree) if child.tag == "layer-tree-group"), group)
 
 
+def add_image(root: ET.Element, building: str, label: str) -> None:
+    """The floor's clipped image, styled as GGBL 1's and kept last in its group, so focus shows and hides them together."""
+    floor, tree = f"{building}_{label}", root.find("layer-tree-group")
+    group = next(group for group in tree.iterfind("layer-tree-group") if group.get("name") == floor)
+    datasource = f"./plans/warped/{floor}.tif"
+    # The first two floors' images stay where the project has them.
+    if floor in ("GGBL_1", "DOW_2") or not (MAP / datasource).exists() or floor in {node.get("name") for node in group}:
+        return
+    if (layer := layers(root).get(floor)) is None:
+        layer = copy.deepcopy(layers(root)["GGBL_1"])
+        layer.find("id").text = f"{floor}_{str(uuid.uuid4()).replace('-', '_')}"
+        layer.find("datasource").text, layer.find("layername").text = datasource, floor
+        for stale in ("extent", "wgs84extent"):
+            layer.remove(layer.find(stale))
+        root.find("projectlayers").append(layer)
+    layer.find("pipe/rasterrenderer").set("opacity", "0.6")
+    for node in tree.findall("layer-tree-layer"):
+        if node.get("id") == layer.findtext("id"):
+            tree.remove(node)
+    node = ET.SubElement(group, "layer-tree-layer", {
+        "checked": "Qt::Checked", "expanded": "0", "id": layer.findtext("id"), "legend_exp": "", "legend_split_behavior": "0",
+        "name": floor, "patch_size": "-1,-1", "providerKey": "gdal", "source": datasource})
+    ET.SubElement(ET.SubElement(node, "customproperties"), "Option")
+
+
 def add_footprints() -> None:
     osm = ogr.Open(str(MAP / "plans/osm_buildings.gpkg"))
     outlines = {feature["osm_id"]: feature.GetGeometryRef().GetGeometryRef(0).Clone() for feature in osm.GetLayer("building")
@@ -117,10 +143,35 @@ def setup(root: ET.Element) -> None:
             new_floor.create(path, building, label)
         if f"{building}_{label}" not in groups:
             add_group(root, building, label)
+        add_image(root, building, label)
     for default in layers(root)["OUTDOOR — hallways"].iterfind("defaults/default"):
         if default.get("field") in OUTDOOR_DEFAULTS:
             default.set("expression", OUTDOOR_DEFAULTS[default.get("field")])
     add_footprints()
+
+
+def repoint(root: ET.Element, prefix: str, path: Path) -> None:
+    for name, layer in layers(root).items():
+        if name.startswith(prefix):
+            layer.find("datasource").text = source(path, name.partition("_")[2])
+    for node in root.iter("layer-tree-layer"):
+        if node.get("name").startswith(prefix):
+            node.set("source", source(path, node.get("name").partition("_")[2]))
+
+
+def park(root: ET.Element, building: str, label: str) -> None:
+    """Back to untraced/, so the build skips a floor that is empty or out of scope; its layers stay, read-only."""
+    floor, prefix = f"{building}_{label}", f"{building}{label}_"
+    path, parked = new_floor.GPKG / f"{floor}.gpkg", UNTRACED / f"{floor}.gpkg"
+    if not path.exists():
+        sys.exit(f"{path} does not exist")
+    if parked.exists() or any(path.with_name(path.name + suffix).exists() for suffix in ("-wal", "-shm")):
+        sys.exit(f"{parked} exists, or {path.name} has an unsaved -wal/-shm beside it")
+    path.rename(parked)
+    repoint(root, prefix, parked)
+    for name, layer in layers(root).items():
+        if name.startswith(prefix) and layer.get("type") == "vector":
+            layer.set("readOnly", "1")
 
 
 def focus(root: ET.Element, building: str, label: str) -> None:
@@ -131,15 +182,10 @@ def focus(root: ET.Element, building: str, label: str) -> None:
     path = new_floor.GPKG / f"{floor}.gpkg"
     if not path.exists():
         floor_path(building, label).rename(path)
+    repoint(root, prefix, path)
     for name, layer in layers(root).items():
-        mine, table = name.startswith(prefix), name.partition("_")[2]
-        if mine:
-            layer.find("datasource").text = source(path, table)
-        if layer.get("type") == "vector" and (table in TABLES or name.startswith("OUTDOOR")):
-            layer.set("readOnly", str(int(not mine)))
-    for node in root.iter("layer-tree-layer"):
-        if node.get("name").startswith(prefix):
-            node.set("source", source(path, node.get("name").partition("_")[2]))
+        if layer.get("type") == "vector" and (name.partition("_")[2] in TABLES or name.startswith("OUTDOOR")):
+            layer.set("readOnly", str(int(not name.startswith(prefix))))
     for group in root.iterfind("layer-tree-group/layer-tree-group"):
         group.set("checked", "Qt::Checked" if group.get("name") == floor else "Qt::Unchecked")
         group.set("expanded", str(int(group.get("name") == floor)))
@@ -161,6 +207,8 @@ match sys.argv[1:]:
         setup(root)
     case ["focus", building, label]:
         focus(root, building, label)
+    case ["park", building, label]:
+        park(root, building, label)
     case _:
         sys.exit(__doc__)
 write_project(root, members, name)
