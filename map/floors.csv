@@ -2,8 +2,8 @@ building,floor_label,level,floor_height_m,floorplan_file,notes
 DOW,2,2,4.0,DOW_2.png,doorway join to GGBL 1 (DOW2-GGBL1)
 GGBL,1,2,4.0,GGBL_1.png,
 DOW,1,1,4.0,DOW_1.png,doorway join to BBB 1 (DOW1-BBB1)
-DOW,3,3,4.0,DOW_3.png,
-GGBL,2,3,4.0,GGBL_2.png,doorway join to EECS 3 (GGBL2-EECS3)
+DOW,3,3,4.0,DOW_3.png,doorway join to GGBL 2 (GGBL2-DOW3)
+GGBL,2,3,4.0,GGBL_2.png,doorway joins to Dow 3 (GGBL2-DOW3) and EECS 3 (GGBL2-EECS3)
 GGBL,3,4,4.0,GGBL_3.png,
 EECS,1,1,4.0,EECS_1.png,
 EECS,2,2,4.0,EECS_2.png,doorway join to GGBL 1 (GGBL1-EECS2)

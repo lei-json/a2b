@@ -23,8 +23,10 @@ DEFAULTS = {
     "entrances": {"entrance_id": "'{building}-E-'", "exit_only": "'no'"},
 }
 # The joins confirmed so far, owning side first (4.2.7); other floors get no default, since a wrong id would look valid.
+# GGBL 2 has two: the traced point on Dow's wall (GGBL2-DOW3) is its default, so whoever traces EECS 3 also adds
+# GGBL2-EECS3 on GGBL 2 by hand.
 CONNECTOR_ID = {("EECS", "2"): "GGBL1-EECS2", ("DOW", "1"): "DOW1-BBB1", ("BBB", "1"): "DOW1-BBB1",
-                ("EECS", "3"): "GGBL2-EECS3", ("GGBL", "2"): "GGBL2-EECS3"}
+                ("DOW", "3"): "GGBL2-DOW3", ("GGBL", "2"): "GGBL2-DOW3", ("EECS", "3"): "GGBL2-EECS3"}
 # Constants, and fields D11 leaves untraced.
 HIDDEN = {
     "hallways": {"covered"},
