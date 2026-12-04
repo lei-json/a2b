@@ -124,17 +124,7 @@ final class TripModel {
         self.resolver = resolver
         self.launch = launch
         edgesByID = Dictionary(uniqueKeysWithValues: graph.edges.map { ($0.edgeID, $0) })
-        let nodesByID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.nodeID, $0) })
-        let buildingOfFloor = Dictionary(uniqueKeysWithValues: graph.floors.map { ($0.floorID, $0.buildingID) })
-        // "entrance" matches every door, whatever its building is called.
-        let listed = resolver.suggestions(for: "entrance", includingEntrances: true, limit: .max).compactMap {
-            suggestion -> (building: String, label: String, entranceID: String)? in
-            guard case .entrance(let label, let endpoint) = suggestion, case .nodes(let starts, _) = endpoint.endpoint.place,
-                  let door = starts.first.flatMap({ nodesByID[$0] }), let entranceID = door.refID,
-                  let building = door.floorID.flatMap({ buildingOfFloor[$0] }) else { return nil }
-            return (building, label, entranceID)
-        }
-        doors = Dictionary(grouping: listed, by: \.building).mapValues { $0.map { ($0.label, $0.entranceID) } }
+        doors = Dictionary(grouping: resolver.entrances(), by: \.buildingID).mapValues { $0.map { ($0.label, $0.entranceID) } }
     }
 
     // MARK: Derived state
