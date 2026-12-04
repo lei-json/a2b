@@ -1,53 +1,35 @@
 # VCN-A1 Graph Construction for BBB 1, EECS 1, Dow 1 and GGBL 2: Implementation Proposal
 
-Sixth draft · Dec 3, 2026 · @James
+Seventh draft · Dec 4, 2026 · @James
 
 > **Scope cut (Dec 3).** VCN-A1 now covers six floors: BBB 1, Dow 1–2, GGBL 1–2 and EECS 1. Dow 2 and GGBL 1 were already in, so four are new. Dow 3, GGBL 3, BBB 2–4 and EECS 2–4 are dropped. Their empty files stay in `map/gpkg/untraced/`, and their images, control points and `floors.csv` rows stay too (rows without a floor file are ignored), so a later project can pick them up. The main consequence: both of EECS's indoor joins land on dropped floors (`GGBL1-EECS2` on EECS 2, `GGBL2-EECS3` on EECS 3). Both stay W-deferred (D12), and **EECS 1 joins the network only through its entrances and the outdoor lines** (3.4). The EECS 3 ramp no longer needs measuring.
 >
 > **Earlier changes (from the first draft).** Confirmed: BBB joins Dow at Dow 1–BBB 1, the 12 new floors match the PNGs, and GGBL 2–EECS 3 is a fourth join. `GGBL1-EECS2` is flat; `GGBL2-EECS3` has a ramp but keeps level 3 for now (3.4). The BBB join is confirmed on BBB 1, with none on BBB 2. `DOW1-BBB1` is the enclosed passage already drawn in `OUTDOOR.gpkg` (3.5). BBB's levels, the order and the connector-id defaults follow from that. Rooms may now have several doors, one point per door (5, 6.8, 8.6, 9).
 
-> **Decisions (Dec 4), settled: reviewers, please don't reopen these.**
-> - **Accessibility values are placeholders, on purpose.** This is a proof of concept. Every new entrance, both `DOW1-BBB1` points and the new outdoor lines have `step_free`/`covered` set without the site walk or on-foot review. That knowingly overrides 4.1's "no default on doors" rule. Tests that depend on them, such as the main trip's step-free route, test the routing, not the survey. Verify them on site before any release.
-> - **GG Brown 2's connector is `GGBL2-DOW3`, not `GGBL2-EECS3`.** It was traced when Dow 3 was in scope. Dow 3 and EECS 3 are both out, so it stays W-deferred and the build ignores it. Its id doesn't matter until one of those floors is traced; the `GGBL2-EECS3` notes below are kept for whoever does.
-> - **Outdoor lines 120, 133 and 141–144 by BBB stay.** They are a real outdoor staircase and path over the building, not a copy of the indoor passage, so 3.5's step 5 (delete them) doesn't apply. Their W-inside warnings are expected.
-> - **Rooms with two doors (R7):** an identical copy counts as a second door only on a different hallway line; a copy on the same line is a room typed twice (6.8).
-> - **Map level:** outdoors the app shows the level of the next indoor step; before Go, the destination's level; with no route, level 2 (9).
-> - **Demo:** the main trip's start moved to `276339.9,4685831.3`, because the old one is within 10 m of EECS. `UI_Demo_Script.md` is out of date and will be replaced by a new MVP demo script, so its times and beats aren't maintained.
+> **Decisions (Dec 4).** These were made knowingly; each says what it trades away.
+> - **Accessibility values are placeholders.** This is a proof of concept, so the site walk and the on-foot review were waived. Every new entrance, both `DOW1-BBB1` points and the new outdoor lines have `step_free`/`covered` set without a survey; only `GGBL-E-SOUTH-2` (`no`) was checked. This overrides 4.1's rule against a default on doors, and nothing in the package marks the values as unverified. Tests that pin step-free outcomes (the main trip's step-free route, the one room with no step-free route) and route times will change when a survey lands. Survey before any release.
+> - **GG Brown 2's doorway is `GGBL2-DOW3`.** The point sits on the GG Brown–Dow wall, 45 m from EECS, and joins Dow 3. Dow 3 is out of scope, so it stays W-deferred. `new_floor.py` now defaults GGBL 2 and Dow 3 to `GGBL2-DOW3`. The GG Brown 2–EECS 3 join (`GGBL2-EECS3`, 3.4) has no point yet: whoever traces EECS 3 adds it on GGBL 2 by hand.
+> - **Outdoor lines 120, 133 and 141–144 by BBB stay.** They are a real outdoor staircase and path over the building, not a copy of the indoor passage (3.5). Their W-inside warnings are expected.
+> - **Rooms with two doors (R7).** An identical copy counts as a second door only if it shares no hallway line with the room's other doors (a point at a junction is on every line there). Every accepted second door warns `W-doors`, so a person confirms it isn't a copied point whose number was never changed (6.8).
+> - **Map level.** The app draws one level (4.2.1). Outdoors it shows the level of the next indoor step, before Go the destination's, and with no route level 2. Buildings with no floor on that level show only their outline.
+> - **Demo.** The main trip's start moved to `276339.9,4685831.3`, because the old one is within 10 m of EECS. `UI_Demo_Script.md` will be replaced by a new MVP demo script, so its times and beats aren't maintained.
 > - **8.4's names test** covers buildings with floor files only. CX-A2's 17 directory-only buildings have no names yet.
 
 ## 0. Status and what to do next
 
-**Done (Nov 24).** The QGIS project holds all 12 floors of the earlier scope: layers, form defaults, room labels and the 1 m warning ring. The CSV rows, BBB and EECS footprints and OUTDOOR form defaults are in. Every floor has control points and a georeferenced, clipped image.
+**Done.**
+- Nov 24: QGIS project, CSV rows, footprints, georeferenced images for all 12 floors of the earlier scope.
+- Dec 1–3: Dow 1, BBB 1, GGBL 2 traced; outdoor ring imported (OSM as of Dec 3), seam joined, EECS 2 parked.
+- Dec 4 (`e22ce66`): EECS 1 moved in from `untraced/`; all six floors validate and build with zero rejections; every entrance has its outdoor line; rooms with several doors.
+- Dec 4: converter (8) and app (9) changes; see the commits after `e22ce66`.
 
-**Done (Dec 1).** Dow 1, BBB 1 and GGBL 2 traced and committed as WIP (`20c5430`, fixed in `30e006a`: 16 rejections left). EECS 1 has hallways and entrances but no rooms, and is not committed.
-
-Work down this list. Each step names its section.
-
-- [ ] **1. Reset snapping (2 min).** QGIS closed: `conda run -n a2b python tools/qgis/project.py focus EECS 1`. The saved project still snaps to `osm_buildings`.
-- [ ] **2. Fix the project's images (5 min).** Remove `EECS_2_full` (it points at `map/plans/raw/`) and `BBB_3_full`. Add `EECS_1.tif` and `EECS_1_full.tif` from `map/plans/warped/` (6.3).
-- [x] **3. Move EECS 2 back (1 min).** Done Dec 3 with `project.py park EECS 2`. `map/gpkg/EECS_2.gpkg` is empty and out of scope: move it to `map/gpkg/untraced/`. That clears its R1, and `GGBL1-EECS2` goes back to W-deferred instead of R5.
-- [ ] **4. Clear the Dec 1 list below** on Dow 1, BBB 1 and GGBL 2, except the entrance lines (R20, R22), which wait for step 7.
-- [ ] **5. Site walk (3.2).** Needed before BBB 1's passage (3.5) and before any entrance's `step_free`. *Waived for the proof of concept (Decisions, Dec 4).*
-- [ ] **6. Decide on BBB 1's alignment** before BBB 1 is reviewed. Its image comes from BBB 3's points, which are rotated 0.7° from OpenStreetMap's walls, up to about 0.5 m at the edges. Redoing them means regenerating BBB 1's image and checking its traced lines against the new one.
-- [ ] **7. Outdoor import and on-foot review (7.2–7.3),** then the entrance lines for Dow 1, BBB 1, GGBL 2 and EECS 1 (6.9, 7.4). EECS 1 cannot build before this: its entrances are its only link to the network.
-  Dec 3: ring imported (OSM as of Dec 3) and the seam joined. On-foot review waived for the proof of concept: the new lines' empty `step_free`/`covered` were set to `yes`/`no`, and OSM's `step_free = no` on steps and `covered = yes` on line 226 kept. Left: entrance lines for `BBB-E-EAST-1`, `DOW-E-SOUTH-1`, `DOW-E-SOUTH-2` and `GGBL-E-5`.
-- [ ] **8. BBB 1's passage (3.5)** and **EECS 1's rooms (6.8).** *Dec 4: both traced and built; the OSM lines stay (Decisions).*
-- [ ] **9. `validate`, `build`, second-person review, commit (6.10)** for each of the four floors.
-- [ ] **10. App: draw one level at a time (9).** Needed before Dow 1 or GGBL 2 merges to master.
-- [ ] **11. Converter and test changes (8),** then the app and Swift test changes (9) and route test rows (10).
-
-**Fix before the next `validate` (Dec 1).** GGBL 2, BBB 1 and Dow 1 were committed as WIP in `20c5430` with 41 rejections:
-
-- [x] **Dow 1 landings (R17, R6).** Fixed Dec 1 (`30e006a`): all 6 pasted landings now have `floor_label = 1`, which also cleared R6 on Dow 2's landings.
-- [x] **Dow 1 entrances (R23).** Fixed Dec 1: `DOW-E-1` and `DOW-E-2` moved within 3 m of Dow's outline.
-- [x] **GGBL 2 landings off the hallway (R4).** Fixed Dec 1: snapped to the hallway.
-- [ ] **GGBL 2 one-sided landings (R6).** `GGBL-STAIR-12`, `-16` and `-17` have one landing each. GGBL 3 is out of scope, so a landing with no match on GGBL 1 goes to `vertical_draft` for good. `GGBL-STAIR-12` is private, so delete it (5). If a stair is on GGBL 2 twice, delete one or renumber it.
-- [ ] **Entrances with no outdoor line (R22)** on all three floors. Draw their outdoor lines (7.4), or move the entrances out until then (6.9).
-- [x] **OUTDOOR lines short of an entrance (R20).** Fixed Dec 3. Line 8 ends 11.4 cm from `GGBL-E-3`, line 36 ends 34.9 cm from `GGBL-E-1`. Snap each end onto its entrance with the Vertex Tool (7.4).
-- [x] **EECS 2 (R1, R5).** Fixed Dec 3. Out of scope: move it back to `map/gpkg/untraced/` (status step 3).
-- [ ] **Entrance ids.** BBB and Dow renamed Dec 1. `GGBL-E-1` to `-5` still lack the side: rename them per 5 (`GGBL-E-SOUTH-1`). The OUTDOOR lines don't store the id, so renaming breaks nothing.
-
-**Not committed on purpose:** `EECS_1.gpkg` in `map/gpkg/`, until it validates (its entrances fail R22 until their outdoor lines exist). `EECS_2.gpkg` never: it is out of scope, and an empty floor in `map/gpkg/` fails R1 and R5. `map/plans/raw/` holds only floorplan PNGs; QGIS's autosaved `.points` and `_full.tif` there stay out.
+**Open.**
+- [ ] **QGIS project tidy-up.** Snapping still targets `osm_buildings` (fix with `project.py focus <floor>`); remove `EECS_2_full` and `BBB_3_full`, add `EECS_1.tif` and `EECS_1_full.tif` (6.3).
+- [ ] **BBB 1's alignment.** Its image comes from BBB 3's points, rotated 0.7° from OpenStreetMap's walls, up to about 0.5 m at the edges. Undecided; redoing it means regenerating BBB 1's image and checking its lines against it.
+- [ ] **Entrance ids.** `GGBL-E-1` to `-5` (GGBL 2) still lack the side (5). The outdoor lines don't store the id, so renaming breaks nothing.
+- [ ] **Second-person review (6.10, done-when 4)** of Dow 1, BBB 1, GGBL 2 and EECS 1. Not done.
+- [ ] **Route test rows (10).** Waiting on a runner (S18, M11).
+- Waived for the proof of concept: the site walk (3.2) and the on-foot outdoor review (7.3). See Decisions.
 
 ## 1. Scope and definition of done
 
@@ -76,7 +58,7 @@ VCN-A1 adds BBB 1, EECS 1, Dow 1 and GGBL 2 to the map package, which already ho
 | `_TEMPLATE.gpkg` defaults are stale: `connector_id = 'DOW2-GGBL1'`, `space_type = 'classroom'`, `entrance_class = 'main'`, `entry = 'open'`, some of them required | `new_floor.py` fixes each copy (section 4) |
 | `floors.csv` and `buildings.csv` had no newline at the end | Fixed when the rows were added |
 | `ACCEPTED_BUILDING_NAMES` (`write.py`) lists only DOW and GGBL | Without BBB and EECS entries, "BBB 1670" finds nothing. A test build gave EECS 2311 the bare alias `2311` only |
-| `MapCanvas` draws every floorplan at once; `TripModel.swift:209` offers only GG Brown as a building | The app breaks visually as soon as two floors stack. Section 9 must land with the first stacked floor |
+| `MapCanvas` drew every floorplan at once; `TripModel.swift:209` offered only GG Brown as a building | Fixed Dec 4 (section 9): one level at a time; any building with doors |
 
 **Tested compatibility.** On a scratch copy of the real map, `new_floor.py` plus a few features produced: EECS 2 joined at the doorway (full build passes, `join_type = doorway`, level 2), and Dow 3 joined by stair 1 and elevator 2 promoted from the drafts (full build passes, elevator step-free, stair not). The expected failures also fired: R5 (no EECS connector point), R23 (no footprint), R22 (entrance with no outdoor line), R6 (lone landing), R1 (empty floor file), R18 (floor not linked).
 
@@ -139,27 +121,9 @@ Kept for whoever traces EECS 2 or 3: both join floors with different *labels* on
 
 ### 3.5 `DOW1-BBB1`: the enclosed passage
 
-*Dec 4: the passage is traced on BBB 1. Step 5 below is cancelled: the OSM lines are a real outdoor stair and path (Decisions, top).*
+**As built (Dec 4).** The passage is traced in `BBB_1` as ordinary corridors, with the `DOW1-BBB1` doorway at Dow's wall and BBB's entrances `BBB-E-SOUTH-1` and `BBB-E-EAST-1`. The OSM lines 120, 133 and 141–144 inside BBB's outline stay: they are a real outdoor staircase and path over the building, not the passage (Decisions).
 
-The passage is inside BBB's outline, against Dow's wall. It is enclosed, but `OUTDOOR.gpkg` holds it as six covered outdoor lines from OSM: 120, 133 and 141–144. Left there, routes would count an indoor walk as outdoors. Move it indoors:
-
-1. **Trace it in `BBB_1`, not `DOW_1`,** as ordinary `corridor` hallways. Its outer doors are on BBB's outline but 4–8 m from Dow's, so R23 would reject them as Dow entrances. Never use `kind = connector` (R15).
-2. **The doorway is at Dow's wall,** near `276110.97, 4685859.64` (where line 144 ends). Take the exact spot from Dow 1's `_full.tif`. One `DOW1-BBB1` point per building, as in 6.6.
-3. **Outer doors.** Trace each public door as an entrance. The OSM lines suggest three:
-
-   | Suggested id | Outline crossing | Outdoor line that continues outside |
-   |---|---|---|
-   | `BBB-E-NORTH-1` | `276105.025, 4685871.182` | 134 |
-   | `BBB-E-NORTH-2` | `276107.581, 4685871.089` | 132 |
-   | `BBB-E-SOUTH-1` | `276105.060, 4685845.136` | 119 |
-
-   Place the entrance at the real door, then move that outdoor line's end onto it with the Vertex Tool (section 7.4 settings).
-4. **Line 133 is marked not step-free** for its whole 13 m. Find the actual steps: trace only those as a short `step_free = no` piece (D13). If they are really a stair between two floors, use a `vertical` link instead.
-5. **Delete the six outdoor lines in the same commit** as `BBB_1` and the entrances.
-
-**Tested on a copy of the real map:** deleting the six lines leaves today's package building. With them redrawn as BBB 1 hallways, the three entrances above and the Dow doorway, the full build passes, the doorway gap is accepted and the BBB W-inside warnings are gone.
-
-**Routes that change on purpose:** walking north–south through the passage now passes two doors (10 s each) and counts as indoors. It is also no longer available to outdoor-only searches.
+**For a later tracer.** Never use `kind = connector` for the passage itself (R15). Entrances on BBB's outline belong to `BBB_1`: they are 4–8 m from Dow's outline, so R23 would reject them as Dow entrances. One `DOW1-BBB1` point per building, at exactly the same coordinates (6.6).
 
 ## 4. Defaults
 
@@ -315,7 +279,7 @@ Trace against `map/plans/warped/<floor>.tif`, or `_full.tif` near shared walls (
 
 Add a point on the hallway outside each main door, snapped to the segment. Type the room number exactly as on the sign, then suite members. Room numbers are unique per building.
 
-**A room with more than one public door** (lecture halls, labs opening onto two corridors) gets one point per door. Select the room's point, Ctrl+C, Ctrl+V into the same `rooms` layer, then move the copy onto the other corridor with the Vertex Tool, snapped to the segment. The copies must match in every field: R7 reads points with the same number but any other difference (display_name, aliases, suite_members, floor) as two rooms sharing a number. Each copy must also sit on a different hallway line: a copy on a line the room already has a door on is read as the room typed twice. If both doors open onto one traced line, split the line at a junction between them. Doors on a different floor are not supported. Rooms already traced on Dow 2 and GGBL 1 can gain doors the same way, with nothing else to redo.
+**A room with more than one public door** (lecture halls, labs opening onto two corridors) gets one point per door. Select the room's point, Ctrl+C, Ctrl+V into the same `rooms` layer, then move the copy onto the other corridor with the Vertex Tool, snapped to the segment. The copies must match in every field: R7 reads points with the same number but any other difference (display_name, aliases, suite_members, floor) as two rooms sharing a number. Each copy must also sit on a different hallway line: a copy on a line the room already has a door on, or at a junction with one, is read as the room typed twice. If both doors open onto one traced line, split the line at a junction between them. Every accepted second door warns `W-doors`: check it really is the same room, not a pasted point whose number wasn't changed. Doors on a different floor are not supported. Rooms already traced on Dow 2 and GGBL 1 can gain doors the same way, with nothing else to redo.
 
 The router reaches the room through whichever door is nearer. The room is public when any of its doors is on a public corridor (D11 per door).
 
@@ -358,7 +322,7 @@ Do 7.2 before the first BBB, EECS or Dow 1 entrance. If CX-A2's campus-wide impo
 
 1. Done: BBB and EECS footprints, and the OUTDOOR form defaults. `covered` and `step_free` have no default (4.2.11 requires the walk to fill them).
 2. To edit OUTDOOR, untick its **Read-only** box in Project ▸ Properties ▸ Data Sources, because `focus` sets it.
-3. Outdoor line 84 runs 5.5 m into EECS's outline and lines 120, 133 and 141–144 into BBB's; they warn (W-inside). Check 84 on site; the BBB warnings go away when the passage moves indoors (3.5).
+3. Outdoor line 84 runs 5.5 m into EECS's outline and lines 120, 133 and 141–144 into BBB's; they warn (W-inside). Check 84 on site. The BBB warnings stay: those lines are a real outdoor stair and path (3.5).
 
 ### 7.2 Import only the new ring
 
@@ -397,18 +361,8 @@ The area grows from 18.8 ha to 25.0 ha. Re-importing all of it would duplicate t
             "Electrical Engineering and Computer Science Building"],
    ```
 2. **`write.py`** manifest `coverage` from `skeletal` to `mvp` when all six floors are in, with the pattern in `tests/test_write.py`.
-3. **`tests/test_real_package.py`**, the acceptance check R18 does not make, because R18 lets a route mix indoor and outdoor edges. Indoors, EECS 1 is its own group, because both its joins are on dropped floors:
-   ```python
-   @pytest.mark.parametrize(("dropped", "groups"), [({"outdoor", "entrance_link"}, 2), ({"connector"}, 1)], ids=["indoors", "outdoors"])
-   def test_every_public_room_reaches_every_other(dropped, groups):
-       tables = derive(load.find_root(Path(__file__).resolve()))
-       roots = graph.union_find_roots(len(tables["nodes"]) + 1, [
-           (e["from_node"], e["to_node"]) for e in tables["edges"]
-           if e["access"] == "public" and e["kind"] not in dropped])
-       assert len({roots[room["node_id"]] for room in tables["rooms"] if room["access"] == "public"}) == groups
-   ```
-   It needs `import pytest` and `graph` added to the `a2b_convert` import. On today's map the first case finds one group and the second fails (Dow has no doors), so add it when EECS 1 and Dow 1's entrances are in.
-4. A test that every `buildings.csv` row has `ACCEPTED_BUILDING_NAMES`.
+3. **`tests/test_real_package.py`**, the acceptance check R18 does not make, because R18 lets a route mix indoor and outdoor edges. `test_every_public_room_reaches_every_other` joins public edges with union-find, once without outdoor edges and once without connectors, and checks the rooms split into exactly the expected groups: indoors, EECS 1 alone and everything else (both its joins are on dropped floors); without connectors, one group. Done Dec 4.
+4. A test that every building with a floor file has `ACCEPTED_BUILDING_NAMES` (Decisions). Done Dec 4.
 5. `tools/convert/README.md`: counts and limitations.
 6. **Rooms with several doors (done, Dec 1).** No schema change: each door point already becomes its own `room` node whose `ref_id` is the room's `room_id`.
    - `validate.py` R7 counts a room's identical points once when each is on a different hallway line; points with the same number that differ in any field, or share a line, still reject.
@@ -424,8 +378,8 @@ No change to tolerances or schema. R7 is relaxed only for identical points.
 
 | Item | Change | When |
 |---|---|---|
-| `MapCanvas.swift` floorplans | Draw only floors on the current level (4.2.1): the current step's level, level 2 otherwise | Before the first stacked floor (Dow 1 or GGBL 2) merges to master |
-| `MapScene.init` | It decodes every floorplan at launch. The estimate for 14 floors was 270 MB at 5 cm per pixel; six floors need about 6/14 of that if their images are of similar size. Measure on a phone, and decode per level only if it is too much | Same PR |
+| `MapCanvas.swift` floorplans | Draw only floors on the current level (4.2.1): the current step's level; outdoors the next indoor step's; before Go the destination's; level 2 with no route | Done Dec 4 |
+| `MapScene.init` | It decodes every floorplan at launch. The estimate for 14 floors was 270 MB at 5 cm per pixel; six floors need about 6/14 of that if their images are of similar size. Measure on a phone, and decode per level only if it is too much. Dec 4: the six PNGs decode to about 110 MB (width × height × 4); not yet measured on a phone | Open |
 | `TripModel.swift:209` and its comment | Offers GGBL only. Offer buildings that have entrances | With Dow, BBB or EECS entrances |
 | `CaseTests.swift:37` | Expects EECS to be unresolved: use a code that stays unmapped | EECS 1 |
 | `BuildingResolutionTests.swift:110` | Expects Dow to have no entrance | Dow 1 entrances |
