@@ -31,6 +31,7 @@ BROKEN = {
     "R5 three points": (with_("DOW_2", conn(0, 0, "DOW2-GGBL1")), {}, ("DOW_2.gpkg", "connectors", 2)),
     "R6 one landing": (with_("DOW_2", vert(10, 10, "DOW-STAIR-1", "stair")), {}, ("DOW_2.gpkg", "vertical", 1)),
     "R7 repeated room": (with_("DOW_2", room(15, 0, "2150")), {}, ("DOW_2.gpkg", "rooms", 3)),
+    "R7 repeated room at a junction": (with_("DOW_2", room(10, 0, "2150")), {}, ("DOW_2.gpkg", "rooms", 3)),
     "R7 suite member repeats its parent": (replace("DOW_2", 2, room(5, 0, "2150", suite_members="2150")), {}, ("DOW_2.gpkg", "rooms", 1)),
     "R7 suite member listed twice": (replace("DOW_2", 2, room(5, 0, "2150", suite_members="2151;2151")), {}, ("DOW_2.gpkg", "rooms", 1)),
     "R1 floor with no hallway lines": (clean() | {"DOW_3": []}, {"levels": {"DOW_3": 3}}, ("DOW_3.gpkg", "hallways", None)),
@@ -85,6 +86,12 @@ def test_warnings(tmp_path):
     assert {("W-cross", 1), ("W-barrier", 6)} <= kinds
     assert any(w.rule == "W-vertex" for w in report.warnings)
     assert not any(w.rule == "W-cross" and w.fid == 2 for w in report.warnings)   # the shared junction at (10, 0) is fine
+
+
+def test_second_door_warns(tmp_path):
+    report = run(write_root(tmp_path, with_("DOW_2", room(10, 8, "2150"))), build=False)
+    assert not report.problems
+    assert [(w.rule, w.fid) for w in report.warnings] == [("W-doors", 3)]
 
 
 def test_missed_snap_warns(tmp_path):

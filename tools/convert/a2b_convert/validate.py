@@ -259,9 +259,11 @@ def check_vertical(vertical: list[Feature]) -> list[Problem]:
             for landing in landings]
 
 
-def check_unique(rooms: list[Feature], entrances: list[Feature], room_lines: dict[tuple[str, int], int | None]) -> list[Problem]:
+def check_unique(rooms: list[Feature], entrances: list[Feature],
+                 room_lines: dict[tuple[str, int], tuple[int, ...]]) -> tuple[list[Problem], list[Problem]]:
     """R7. Room numbers repeat only within a building (room_id is building-prefixed), counting suite members; an
-    entrance_id is the entrances table's primary key, so it must be unique across all buildings."""
+    entrance_id is the entrances table's primary key, so it must be unique across all buildings. W-doors: every
+    accepted second door, because a copied point whose number was never changed looks exactly like one."""
     # Every occurrence counts, so a member that repeats its parent ("2150" listing "2150") or itself ("2151;2151")
     # is caught here rather than as a duplicate room_id when the package is written.
     numbers_of = lambda room: [number for number in (room.attrs.get("room_number"), *suite_members(room.attrs))
@@ -269,14 +271,16 @@ def check_unique(rooms: list[Feature], entrances: list[Feature], room_lines: dic
     # A room with several doors is one point per door, pasted with identical attributes, so it counts once; points
     # that differ in any field are two rooms sharing a number, since the package can keep only one row. Most rooms
     # carry nothing but their number, so an identical copy is only a second door on a hallway line the room isn't on
-    # yet: a copy on the same line is the same room typed twice.
-    distinct, lines_of = [], {}
+    # yet: a copy on the same line is the same room typed twice. A point at a junction is on every line tied there,
+    # so two copies at one corner can't pass as two doors.
+    distinct, lines_of, extra_doors = [], {}, []
     for room in rooms:
-        key, line = tuple(sorted(room.attrs.items())), room_lines.get((room.file, room.fid))
-        if key in lines_of and line not in lines_of[key]:
-            lines_of[key].add(line)
+        key, lines = tuple(sorted(room.attrs.items())), set(room_lines.get((room.file, room.fid), ()))
+        if key in lines_of and lines and not lines & lines_of[key]:
+            lines_of[key] |= lines
+            extra_doors.append(room)
             continue
-        lines_of.setdefault(key, {line})
+        lines_of.setdefault(key, set()).update(lines)
         distinct.append(room)
     room_count = Counter((room.attrs["building"], number) for room in distinct for number in numbers_of(room))
     entrance_count = Counter(entrance.attrs["entrance_id"] for entrance in entrances)
@@ -287,7 +291,10 @@ def check_unique(rooms: list[Feature], entrances: list[Feature], room_lines: dic
     problems += [Problem(entrance.file, entrance.layer, entrance.fid, "R7",
                          f"entrance_id {entrance.attrs['entrance_id']} repeats")
                  for entrance in entrances if entrance_count[entrance.attrs["entrance_id"]] > 1]
-    return problems
+    warnings = [Problem(room.file, room.layer, room.fid, "W-doors",
+                        f"second door of room {room.attrs['room_number']}; check it isn't a copied point whose number "
+                        "was never changed") for room in extra_doors]
+    return problems, warnings
 
 
 # --- geometry within one floor file ---------------------------------------------------------------------------------
@@ -349,14 +356,14 @@ def near_vertices(floor_file: FloorFile, geoms: np.ndarray) -> list[Problem]:
 
 
 def point_placement(floor_file: FloorFile, geoms: np.ndarray,
-                    tree: STRtree) -> tuple[list[Problem], list[Problem], dict[tuple[str, int], int | None]]:
+                    tree: STRtree) -> tuple[list[Problem], list[Problem], dict[tuple[str, int], tuple[int, ...]]]:
     """R4 (a point off the network) and W-tie (a point between two lines that project to different places), plus the
     line each room point attaches to, which R7 needs."""
     problems, warnings, room_lines = [], [], {}
     for point in (point for layer in POINT_LAYERS for point in floor_file.layers[layer] if point.geom is not None):
         line_no, tied = nearest(point.geom, geoms, tree)
         if point.layer == "rooms":
-            room_lines[(point.file, point.fid)] = line_no
+            room_lines[(point.file, point.fid)] = tied
         if line_no is None:
             problems.append(Problem(point.file, point.layer, point.fid, "R4",
                                     f"point is more than {MAX} m from every hallway line"))
@@ -368,7 +375,7 @@ def point_placement(floor_file: FloorFile, geoms: np.ndarray,
     return problems, warnings, room_lines
 
 
-def check_geometry(floor_file: FloorFile) -> tuple[list[Problem], list[Problem], dict[tuple[str, int], int | None]]:
+def check_geometry(floor_file: FloorFile) -> tuple[list[Problem], list[Problem], dict[tuple[str, int], tuple[int, ...]]]:
     """Checks that need the floor's lines together; uses the same line order and index as VCN-3."""
     lines = hallway_lines(floor_file)
     geoms = np.array([line.geom for line in lines], dtype=object)
@@ -539,7 +546,9 @@ def validate(src: Source) -> tuple[list[Problem], list[Problem]]:
     connector_problems, connector_warnings = check_connectors(src, connectors)
     problems += connector_problems + check_vertical(complete("vertical", "vlink_id", "kind"))
     entrances = complete("entrances", "entrance_id")
-    problems += check_unique(complete("rooms"), entrances, room_lines)
+    unique_problems, unique_warnings = check_unique(complete("rooms"), entrances, room_lines)
+    problems += unique_problems
+    warnings += unique_warnings
 
     # Every outdoor rule runs only when OUTDOOR.gpkg exists; a file that cannot be read whole gets only its R1/R9.
     if (outdoor := src.outdoor) is not None:

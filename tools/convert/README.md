@@ -191,7 +191,7 @@ Each entry gives the decision, the reason for it, and the alternative it beat.
 
 **6.8 Validate fully; warn when unsure.**
 - Rejections (R-rules) are definite errors.
-- Warnings (`W-snap`, `W-cross`, `W-vertex`, `W-tie`, `W-barrier`, `W-deferred`) flag likely tracing mistakes that still produce a valid graph. Outdoors, `W-barrier` doesn't apply (any flight of outdoor steps is over 2 m), and three more run: `W-unjoined` (section 5.1), `W-overlap` (two lines sharing more than 1 m, typically a duplicate OSM way, which R14 misses unless the shapes are identical) and `W-inside` (a line more than 2 m into a footprint; only a warning, since arcades and building passages are real).
+- Warnings (`W-snap`, `W-cross`, `W-vertex`, `W-tie`, `W-barrier`, `W-deferred`, `W-doors`) flag likely tracing mistakes that still produce a valid graph. Outdoors, `W-barrier` doesn't apply (any flight of outdoor steps is over 2 m), and three more run: `W-unjoined` (section 5.1), `W-overlap` (two lines sharing more than 1 m, typically a duplicate OSM way, which R14 misses unless the shapes are identical) and `W-inside` (a line more than 2 m into a footprint; only a warning, since arcades and building passages are real).
 - *Why:* tracers learn to ignore noisy checks, so a warning fires only where it is actionable. One example: shared vertices that differ by about 1e-9 m of QGIS float noise are treated as identical.
 
 **6.9 Schema stability over completeness (D11, D12).**
