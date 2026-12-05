@@ -243,6 +243,7 @@ public struct EndpointResolver: Sendable {
     }
 
     /// NAV-3: only a fix of 20 m or better can start a trip.
+    // A GPS start needs a reliable reading. For this check, the building boundary counts as indoors.
     public func resolve(fix: LocationFix, constraints: Constraints = Constraints()) -> EndpointResolution {
         guard fix.isAccurate else { return .unresolved(.inaccurateFix) }
         return resolve(fix.point, constraints, inBuilding: insideOrOnOutline)
@@ -262,6 +263,7 @@ public struct EndpointResolver: Sendable {
                          inBuilding: (MapPoint, [MapPoint]) -> Bool) -> EndpointResolution {
         guard graph.crs == "EPSG:32617" else { return .unresolved(.unsupportedCRS) }
         guard point.x.isFinite, point.y.isFinite else { return .unresolved(.invalidCoordinates) }
+        // Check the original reading before looking for a mapped path. An outdoor start needs a path within 20 metres.
         let nearby = buildingOutlines.compactMap { id, ring in ring.flatMap { inBuilding(point, $0) ? id : nil } }.sorted()
         if !nearby.isEmpty {
             let selectable = nearby.filter { buildingID in
@@ -284,6 +286,7 @@ public struct EndpointResolver: Sendable {
     }
 
     /// Judge the original GPS point before snapping, so indoor GPS drift cannot look like outdoor travel.
+    // Points on the boundary also count as indoors. The tiny distance below allows for rounding.
     func outdoorSnap(for point: MapPoint, constraints: Constraints) -> RouteSearch.Location? {
         guard point.x.isFinite, point.y.isFinite, graph.crs == "EPSG:32617", hasBuildingOutlines,
               !buildingOutlines.contains(where: { outline in

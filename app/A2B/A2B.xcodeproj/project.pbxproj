@@ -260,6 +260,7 @@
 			buildSettings = {
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				/* Release reads the background setting from this file and uses the text below for the location prompt. */
 				INFOPLIST_FILE = LocationInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = A2B;
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "A2B uses your location to find where a trip starts and to move outdoor directions along as you walk.";

@@ -27,6 +27,7 @@ struct HomeScreen: View {
     }
 
     private var startRow: some View {
+        // Refresh at the deadline because a silent GPS feed cannot refresh this row on its own.
         TimelineView(.explicit([model.findingDeadline])) { timeline in
             switch model.startStatus(at: timeline.date) {
             case .finding, .unchosen:
@@ -40,6 +41,7 @@ struct HomeScreen: View {
                     .font(.footnote.weight(.medium))
                 }
                 .buttonStyle(.plain)
+            // Show a room button when GPS cannot supply a start, with a reason if we have one.
             case .chooseRoom(let reason):
                 if let reason { Text(reason).font(.footnote).foregroundStyle(.warning) }
                 Button("Choose a room") { search = .start }
@@ -136,6 +138,7 @@ struct StartScreen: View {
     var body: some View {
         BottomPanel(height: $panelHeight) {
             Text("Where are you starting?").font(.system(size: 22, weight: .bold))
+            // Ask GPS for an outdoor start, or let the user name a room when starting indoors.
             choice("Outdoors", detail: "Find me with GPS", systemImage: "sun.max") { model.useCurrentLocation() }
             choice("Indoors", detail: "Choose the room I'm in", systemImage: "building.2") { search = .indoorStart }
         }

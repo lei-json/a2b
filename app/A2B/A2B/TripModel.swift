@@ -115,6 +115,7 @@ final class TripModel {
     @ObservationIgnored private var walkLog: FileHandle?
 
     init(launch: LaunchOptions = LaunchOptions()) throws {
+        // `get()` returns the checked map or throws the loading error back to the app.
         let graph = try MapGraph.bundled().get()
         let search = try RouteSearch.build(graph).get()
         let resolver = EndpointResolver(graph: graph, search: search)
@@ -143,6 +144,7 @@ final class TripModel {
     var isPlanning: Bool { settledRequest != planRequest }
     var canGo: Bool { !isPlanning && session?.state == .planned }
     var isOutdoors: Bool { session?.currentRouteLeg.mode == .outdoor }
+    // Allow background updates only during outdoor guidance that uses live phone GPS.
     var needsBackgroundLocation: Bool {
         launch.fixedStart == nil && isOutdoors && session?.positioningRuns == true
     }
@@ -164,6 +166,7 @@ final class TripModel {
 
     var routeEndsOutdoors: Bool { session?.activeRoute.legs.last?.mode == .outdoor }
 
+    // Offer a room at the deadline even if GPS has sent no reading.
     func startStatus(at now: Date) -> StartStatus {
         startStatus == .finding && now >= findingDeadline ? .chooseRoom(nil) : startStatus
     }
@@ -235,6 +238,7 @@ final class TripModel {
 
     /// A resolved GPS start stays fixed until this is chosen again, so the routes on screen don't change while someone
     /// reads them.
+    // The first request can use a recent fix. A retry needs a reading taken after the request.
     func useCurrentLocation(now: Date = .now) {
         let isRetry = if case .chooseRoom = startStatus(at: now) { true } else { false }
         retryAfter = isRetry ? now : nil
@@ -521,6 +525,7 @@ final class TripModel {
         }
     }
 
+    // An unusable reading clears the saved fix and interrupts the deviation check.
     func acceptReading(_ reading: LocationReading, now: Date = .now) {
         switch reading {
         case .fix(let fix):
@@ -555,6 +560,7 @@ final class TripModel {
         updateOutdoorGuidance(from: fix, now: now)
     }
 
+    // Update a copy of the trip and save it so the screen can show the new step or route.
     private func updateOutdoorGuidance(from fix: LocationFix?, now: Date) {
         guard var current = session, current.positioningRuns else { return }
         do {
@@ -567,6 +573,7 @@ final class TripModel {
         }
     }
 
+    // Save a usable GPS start for planning. Otherwise, offer room selection.
     private func updateLocationStart(from fix: LocationFix) {
         switch resolver.resolve(fix: fix, constraints: Constraints(stepFree: inputs.wheelchair)) {
         case .resolved(let endpoint):
