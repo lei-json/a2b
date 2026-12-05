@@ -9,6 +9,7 @@ public struct MapGraph: Sendable {
     public let crs: String
     public let checksum: String
     /// Loaded packages have a version. A graph built directly in Swift can leave it nil.
+    // The `?` lets a graph created directly in Swift have no package version.
     public let packageVersion: String?
 
     public init(nodes: [Node], edges: [Edge], floors: [Floor], landings: [Landing], checksum: String,

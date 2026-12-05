@@ -417,6 +417,7 @@ public struct NavigationSession: Sendable {
         guard origin?.type ?? .outdoorPoint == .outdoorPoint else { throw SessionError.notAnOutdoorOrigin }
         guard !isGated(at: now, hasOrigin: origin != nil) else { return .suppressed }
         guard let origin else { return holdForNoKnownOrigin(now) }
+        // Pass the same snapped location used for the distance check so the reroute begins there.
         return try reroute(from: origin.endpoint, reason: .offRoute, constraints, now, search,
                            originLocation: originLocation)
     }
@@ -518,6 +519,7 @@ public struct NavigationSession: Sendable {
         _ = try receiveOutdoorFix(fix, receivedAt: receivedAt)
     }
 
+    // Use recent, newer readings for progress. NAV-6 gets the original point and times for its own arrival check.
     private mutating func receiveOutdoorFix(_ fix: LocationFix, receivedAt: Date) throws -> Bool {
         guard isGuiding, case .outdoor(positioningEnabled: true) = leg else { return false }
 
@@ -542,6 +544,7 @@ public struct NavigationSession: Sendable {
     }
 
     /// Live guidance checks arrival first, then measures deviation using the snapped point on the outdoor network.
+    // Time a deviation only when the snapped point is farther away than both 15 metres and the estimated GPS error.
     public mutating func receive(_ fix: LocationFix?, receivedAt: Date,
                                  resolver: EndpointResolver) throws -> RerouteResult? {
         guard isGuiding, case .outdoor(positioningEnabled: true) = leg else { return nil }
@@ -582,6 +585,7 @@ public struct NavigationSession: Sendable {
             startedAt = fix.sampledAt
             deviationStartedAt = startedAt
         }
+        // After ten seconds of qualifying readings, request a reroute. An accurate return can allow a later episode.
         guard fix.sampledAt.timeIntervalSince(startedAt) >= 10 else { return nil }
 
         if state == .tracking { try reportOffRoute(now: receivedAt) }
@@ -597,6 +601,7 @@ public struct NavigationSession: Sendable {
 
     /// Takes the earliest step close to as near as any: a route can double back alongside itself, and a jump ahead onto a
     /// parallel path couldn't be undone, since steps only move forward. Stops at the leg's last step for "I'm inside".
+    // Prefer an earlier section within ten metres of the best match to avoid skipping steps where the route doubles back.
     private mutating func advanceOutdoorStep(to point: MapPoint) {
         let current = currentRouteLeg
         let steps = activeRoute.instructions.indices.filter { current.instructions.contains($0) && $0 > stepIndex }
@@ -810,6 +815,7 @@ public struct NavigationSession: Sendable {
         guard allowed else { throw SessionError.invalidTransition(state, next) }
         let previous = state
         state = next
+        // Clear the timer and reroute record when guidance changes legs, arrives, or ends.
         if trigger == .legEnded || next == .arrived || next == .ended {
             deviationStartedAt = nil
             lastOutdoorSampleAt = nil

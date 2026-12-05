@@ -15,6 +15,7 @@ def checksum(path):
     with closing(sqlite3.connect(path)) as con:
         return _digest(con)
 
+# Sort by the columns that identify each row so insertion order does not change the checksum.
 def _digest(con):
     h = hashlib.sha256()
     for t in TABLES:

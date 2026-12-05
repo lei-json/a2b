@@ -151,6 +151,7 @@ def manifest_counts(con: sqlite3.Connection) -> dict[str, str]:
     return {key: str(con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]) for key, table in COUNT_TABLES}
 
 
+# Compare the saved manifest with the rows SQLite actually stored and with a fresh checksum.
 def validate_manifest(con: sqlite3.Connection, path: Path) -> None:
     """Read back the staged manifest. Raising an error stops the build before it replaces the previous package."""
     manifest = dict(con.execute("SELECT key, value FROM manifest"))
@@ -191,6 +192,7 @@ def fill(con: sqlite3.Connection, path: Path, data: dict, src: Source, build_num
     con.execute("COMMIT")
 
     # The manifest is excluded from the checksum, so built_at and source_commit never break determinism.
+    # The build time uses UTC. The two stars before manifest_counts add its count entries to this manifest.
     now = datetime.now(UTC)
     manifest = {
         "package_version": f"{now:%Y.%m.%d}-{build_number}",

@@ -13,6 +13,7 @@ public struct LocationFix: Sendable, Hashable, Codable {
         self.sampledAt = sampledAt
     }
 
+    // A fix can be up to ten seconds old. In the accuracy check below, `0...20` includes both ends.
     public static let maximumAge: TimeInterval = 10
 
     /// NAV-3's limit for trusting a fix.
@@ -35,6 +36,7 @@ extension AsyncStream<LocationReading> {
             let task = Task {
                 // Held for as long as updates run; macOS has no such session, and the package also builds there for tests.
                 #if os(iOS)
+                // Keep the While Using request alive while `for try await` waits for phone updates.
                 let authorization = CLServiceSession(authorization: .whenInUse)
                 defer { withExtendedLifetime(authorization) {} }
                 #endif

@@ -6,6 +6,7 @@ import UIKit
 
 @main
 struct A2BApp: App {
+    // `try?` turns a startup error into an empty value, so the app can still show an error screen.
     @State private var world: (model: TripModel, scene: MapScene)? = {
         guard let model = try? TripModel() else { return nil }
         return (model, MapScene(graph: model.graph))
@@ -17,6 +18,7 @@ struct A2BApp: App {
                 RootView(model: world.model, scene: world.scene)
             } else {
                 // The app can do nothing without the map.
+                // Offer a recovery step when the app cannot open the map.
                 ContentUnavailableView("The map couldn't be loaded", systemImage: "map",
                                        description: Text("Reinstall the app and try again."))
             }
@@ -48,7 +50,9 @@ struct RootView: View {
             .sheet(item: $search) { (mode: SearchMode) in
                 SearchSheet(model: model, mode: mode)
             }
+            // GPS starts here so it can supply a start before the user chooses a route.
             .task { model.beginLocating() }
+            // `initial: true` checks whether background location is needed when this view first appears.
             .onChange(of: model.needsBackgroundLocation, initial: true) { _, needsLocation in
                 // Keep the existing stream eligible for lock-screen updates only during outdoor guidance.
                 if needsLocation {
