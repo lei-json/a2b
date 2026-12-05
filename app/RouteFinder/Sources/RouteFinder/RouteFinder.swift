@@ -175,27 +175,28 @@ public struct RouteSearch: Sendable {
             && filter.passes(edge, at: position)
     }
 
-    func isInside(_ origin: Endpoint, building: String, constraints: Constraints) -> Bool {
+    func isInside(_ origin: Endpoint, building: String, constraints: Constraints, originLocation: Location? = nil) -> Bool {
         let filter = Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM,
                             blocked: exclusionMask(constraints))
-        guard case .slots(let slots) = locate(origin, starts: true, filter) else { return false }
+        guard case .slots(let slots) = originLocation ?? locate(origin, starts: true, filter) else { return false }
         return !slots.isEmpty && slots.allSatisfy {
             index.building[$0] == building && index.kind[$0] != .entrance
         }
     }
 
-    func entranceDestination(from origin: Endpoint, building: String, constraints: Constraints) -> Endpoint? {
+    func entranceDestination(from origin: Endpoint, building: String, constraints: Constraints,
+                             originLocation: Location? = nil) -> Endpoint? {
         let filter = Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM,
                             blocked: exclusionMask(constraints))
         let doors = index.edges.indices.filter { eligibleEntrance($0, building: building, filter: filter) }
         let destination = Endpoint(starts: doors.map { index.nodeIDs[index.edges[$0].to] },
                                    goals: doors.map { index.nodeIDs[index.edges[$0].to] }, building: nil)
-        guard case .trip(let trip, _) = resolve(origin, destination, constraints),
+        guard case .trip(let trip, _) = resolve(origin, destination, constraints, originLocation: originLocation),
               let halves = search(trip, trip.filter, .standard, shortestDistance: true),
               let goal = halves.last?.to,
               let door = doors.first(where: { index.edges[$0].to == goal }) else {
             // An origin already at an eligible outside entrance needs no walking search.
-            guard case .slots(let starts) = locate(origin, starts: true, filter),
+            guard case .slots(let starts) = originLocation ?? locate(origin, starts: true, filter),
                   let door = doors.first(where: { starts.contains(index.edges[$0].to) }) else { return nil }
             return Endpoint(node: index.nodeIDs[index.edges[door].to], building: building,
                             entranceEdgeID: index.edges[door].edgeID)
@@ -216,8 +217,8 @@ public struct RouteSearch: Sendable {
     /// a reroute. `spanTravel` is the direction of travel, by edge ID, on the excluded edges the user was walking when
     /// they reported them.
     func reroute(from origin: Endpoint, to destination: Endpoint, constraints: Constraints,
-                 pickedLabels: [SearchLabel], spanTravel: [Int: Bool] = [:]) -> Outcome {
-        switch resolve(origin, destination, constraints, spanTravel: spanTravel) {
+                 pickedLabels: [SearchLabel], spanTravel: [Int: Bool] = [:], originLocation: Location? = nil) -> Outcome {
+        switch resolve(origin, destination, constraints, spanTravel: spanTravel, originLocation: originLocation) {
         case .outcome(.samePlace): return .destinationReached
         case .outcome(let outcome): return outcome
         case .trip(let trip, let context):
@@ -334,13 +335,22 @@ public struct RouteSearch: Sendable {
         case snap(Snap)
     }
 
+    /// Use the same point for deviation distance and the search, including snaps that land on existing nodes.
+    func point(at location: Location) -> MapPoint? {
+        switch location {
+        case .snap(let snap): MapPoint(x: snap.x, y: snap.y)
+        case .slots(let slots):
+            slots.first.map { MapPoint(x: Double(index.xMM[$0]) / 1000, y: Double(index.yMM[$0]) / 1000) }
+        }
+    }
+
     /// Turns a request into slots and rules, and settles every answer that needs no search: `unresolved_endpoint` and
     /// all three `same_place` cases.
     func resolve(_ origin: Endpoint, _ destination: Endpoint, _ constraints: Constraints,
-                 spanTravel: [Int: Bool] = [:]) -> Resolved {
+                 spanTravel: [Int: Bool] = [:], originLocation: Location? = nil) -> Resolved {
         let excluded = exclusionMask(constraints)
         let snapFilter = Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM, blocked: excluded)
-        guard let originAt = locate(origin, starts: true, snapFilter),
+        guard let originAt = originLocation ?? locate(origin, starts: true, snapFilter),
               let destinationAt = locate(destination, starts: false, snapFilter) else {
             return .outcome(.unresolvedEndpoint)
         }
@@ -366,7 +376,7 @@ public struct RouteSearch: Sendable {
         // Only a building endpoint was built for a building; only then is an origin inside it already there.
         let insideDestination = destination.building.map {
             destination.entranceEdgeID == nil ? originBuilding == $0
-                : isInside(origin, building: $0, constraints: constraints)
+                : isInside(origin, building: $0, constraints: constraints, originLocation: originAt)
         } ?? false
         if insideDestination { return .outcome(.samePlace) }
         if let doorID = destination.entranceEdgeID {
@@ -416,13 +426,15 @@ public struct RouteSearch: Sendable {
     /// A selected entrance stays fixed through rerouting unless that door itself is reported blocked. Then the user still
     /// wants into the building, so the nearest other door takes over. With none reachable the door stays the goal, without
     /// the entrance check that would refuse it: the route ends outside the door and never needs to cross it.
-    func reroutingEntrance(_ destination: Endpoint, from origin: Endpoint, constraints: Constraints) -> Endpoint {
+    func reroutingEntrance(_ destination: Endpoint, from origin: Endpoint, constraints: Constraints,
+                          originLocation: Location? = nil) -> Endpoint {
         guard let door = destination.entranceEdgeID, constraints.excludedEdges.contains(door),
               let building = destination.building, case .nodes(_, let goals) = destination.place, let goal = goals.first,
-              !isInside(origin, building: building, constraints: constraints) else { return destination }
+              !isInside(origin, building: building, constraints: constraints, originLocation: originLocation) else { return destination }
         // No building on the fallback: an entrance node carries its building's floor while standing outside, and `resolve`
         // would read a building endpoint as already there. The check above has already answered that.
-        return entranceDestination(from: origin, building: building, constraints: constraints) ?? Endpoint(node: goal)
+        return entranceDestination(from: origin, building: building, constraints: constraints,
+                                   originLocation: originLocation) ?? Endpoint(node: goal)
     }
 
     /// Whether reporting this destination's door could change the route, before any origin is known.

@@ -318,3 +318,29 @@ func endpointResolverCoordinateProjection(latitude: Double, longitude: Double, x
     #expect(path.nodeIDs.last == 29)
     #expect(path.instructions(in: graph).last?.text == "Arrive at room 101")
 }
+
+@Test func gpsStartUsesAccuracyAndTheBuildingBoundary() throws {
+    let graph = reroutingGraph()
+    let resolver = try makeResolver(graph)
+    let outside = MapPoint(x: 9.1, y: 0)
+    let now = Date(timeIntervalSinceReferenceDate: 1000)
+    func resolve(_ point: MapPoint, accuracy: Double = 20) -> EndpointResolution {
+        resolver.resolve(fix: LocationFix(point: point, accuracyM: accuracy, sampledAt: now))
+    }
+
+    guard case .resolved(let endpoint) = resolve(outside) else {
+        Issue.record("An accurate fix just outside a wall should be accepted")
+        return
+    }
+    #expect(endpoint.type == .outdoorPoint)
+    #expect(endpoint.endpoint.maxSnapDistanceM == 20)
+    #expect(resolver.resolve(point: outside) == .selectRoom(buildingIDs: ["A"]))
+    for accuracy in [20.001, -1, .nan, .infinity] {
+        #expect(resolve(outside, accuracy: accuracy) == .unresolved(.inaccurateFix))
+    }
+    for x in [5.0, 9.0] {
+        #expect(resolve(MapPoint(x: x, y: 0)) == .selectRoom(buildingIDs: ["A"]))
+    }
+    #expect(resolve(MapPoint(x: .nan, y: 0)) == .unresolved(.invalidCoordinates))
+    #expect(resolve(MapPoint(x: 20, y: 50)) == .unresolved(.noOutdoorPathNearby))
+}

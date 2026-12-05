@@ -52,12 +52,12 @@ func outline(_ text: String?) -> [MapPoint]? {
     return points
 }
 
-func nearOutline(_ point: MapPoint, _ ring: [MapPoint]) -> Bool {
+func nearOutline(_ point: MapPoint, _ ring: [MapPoint], distanceM: Double = 10) -> Bool {
     for (a, b) in zip(ring, ring.dropFirst()) {
         let dx = b.x - a.x, dy = b.y - a.y
         let length2 = dx * dx + dy * dy
         let t = length2 == 0 ? 0 : min(1, max(0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / length2))
-        if hypot(point.x - a.x - t * dx, point.y - a.y - t * dy) <= 10 { return true }
+        if hypot(point.x - a.x - t * dx, point.y - a.y - t * dy) <= distanceM { return true }
     }
     return insideOutline(point, ring)
 }

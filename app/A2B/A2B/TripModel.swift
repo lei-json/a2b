@@ -78,7 +78,6 @@ final class TripModel {
     /// Listed rather than read from `Preset.allCases`, which also holds Avoid Bus.
     static let presets: [(preset: Preset, title: String)] = [(.fastest, "Fastest"), (.balanced, "Balanced"), (.stayIndoors, "Stay Indoors")]
     private static let positioning = NavigationSession.Positioning(outdoor: true, indoor: false)
-    private static let freshFixAge: TimeInterval = 10
     private static let findingTimeout: TimeInterval = 10
     private static let noticeDuration: TimeInterval = 5
     private static let failedCall = "That didn't work. Try again."
@@ -108,8 +107,8 @@ final class TripModel {
 
     /// What the current session was planned from, so a failed replan puts back whichever input changed.
     @ObservationIgnored private var plannedInputs: TripInputs?
-    @ObservationIgnored private var awaitsLocationStart = false
-    /// Denied permission or approximate location, which can arrive before the user taps Outdoors.
+    // Core Location can deliver a cached sample after a retry. Wait for a sample newer than the request.
+    @ObservationIgnored private var retryAfter: Date?
     @ObservationIgnored private var locationUnusable = false
     /// One loop only: an `AsyncStream` splits its elements between consumers, so everything reads from here.
     @ObservationIgnored private var locationLoop: Task<Void, Never>?
@@ -144,12 +143,15 @@ final class TripModel {
     var isPlanning: Bool { settledRequest != planRequest }
     var canGo: Bool { !isPlanning && session?.state == .planned }
     var isOutdoors: Bool { session?.currentRouteLeg.mode == .outdoor }
+    var needsBackgroundLocation: Bool {
+        launch.fixedStart == nil && isOutdoors && session?.positioningRuns == true
+    }
 
     /// True until the first accurate fix on the leg, and again if fixes stop. No new fix arrives to trigger an update, so
     /// the view asks once a second; otherwise a poor signal looks like a frozen app.
     func isWaitingForGPS(at now: Date) -> Bool {
         guard let session, isOutdoors else { return false }
-        return session.state == .started || latestFix.map { now.timeIntervalSince($0.sampledAt) > Self.freshFixAge } ?? true
+        return session.state == .started || latestFix.map { now.timeIntervalSince($0.sampledAt) > LocationFix.maximumAge } ?? true
     }
 
     var hasLaterIndoorLeg: Bool {
@@ -226,7 +228,6 @@ final class TripModel {
             planMessage = UnresolvedReason.roomLocationUnavailable.message
             return
         }
-        stopWaitingForLocationStart()
         startStatus = .chosen
         inputs.start = TripStart(endpoint: endpoint, name: "Room \(room.number)")
         requestPlan()
@@ -234,24 +235,31 @@ final class TripModel {
 
     /// A resolved GPS start stays fixed until this is chosen again, so the routes on screen don't change while someone
     /// reads them.
-    func useCurrentLocation() {
-        awaitsLocationStart = true
+    func useCurrentLocation(now: Date = .now) {
+        let isRetry = if case .chooseRoom = startStatus(at: now) { true } else { false }
+        retryAfter = isRetry ? now : nil
         startStatus = .finding
-        if launch.fixedStart != nil { latestFix = fixedStartFix }
-        if let fix = freshFix { updateLocationStart(from: fix) }
-        guard awaitsLocationStart else { return }
+        findingDeadline = now.addingTimeInterval(Self.findingTimeout)
+        if !isRetry {
+            if let fixedStart = launch.fixedStart {
+                latestFix = LocationFix(point: fixedStart, accuracyM: 5, sampledAt: now)
+            }
+            if let fix = latestFix, (0...LocationFix.maximumAge).contains(now.timeIntervalSince(fix.sampledAt)) {
+                updateLocationStart(from: fix)
+                if startStatus == .chosen { return }
+            } else if locationUnusable {
+                startStatus = .chooseRoom(nil)
+            }
+        }
         inputs.start = nil
         session = nil
         options = []
         plannedInputs = nil
         requestPlan()
-        findingDeadline = launch.fixedStart != nil ? .distantFuture
-            : locationUnusable ? .now : .now.addingTimeInterval(Self.findingTimeout)
     }
 
     /// Back to "Where are you starting?", for someone who tapped indoors or outdoors by mistake.
     func chooseStartAgain() {
-        stopWaitingForLocationStart()
         inputs.start = nil
         startStatus = .unchosen
     }
@@ -385,7 +393,6 @@ final class TripModel {
         planMessage = nil
         settledRequest = planRequest
         // The next trip can start somewhere else, so it asks indoors or outdoors again.
-        stopWaitingForLocationStart()
         startStatus = .unchosen
     }
 
@@ -465,6 +472,10 @@ final class TripModel {
 
     private func reroute(_ call: (inout NavigationSession) throws -> NavigationSession.RerouteResult) {
         guard let result = perform(call) else { return }
+        presentReroute(result)
+    }
+
+    private func presentReroute(_ result: NavigationSession.RerouteResult) {
         switch result {
         case .switched:
             showNotice("\(result.message) \((session?.lastRerouteChangeMS ?? 0).changeText)")
@@ -498,58 +509,78 @@ final class TripModel {
     }
 
     private var freshFix: LocationFix? {
-        latestFix.flatMap { Date.now.timeIntervalSince($0.sampledAt) <= Self.freshFixAge ? $0 : nil }
+        latestFix.flatMap { (0...LocationFix.maximumAge).contains(Date.now.timeIntervalSince($0.sampledAt)) ? $0 : nil }
     }
 
     private func consume(_ feed: AsyncStream<LocationReading>) {
         locationLoop?.cancel()
         locationLoop = Task {
             for await reading in feed {
-                switch reading {
-                case .fix(let fix):
-                    locationUnusable = false
-                    accept(fix)
-                case .unusable:
-                    locationUnusable = true
-                    if awaitsLocationStart { findingDeadline = .now }
-                }
+                acceptReading(reading)
             }
         }
     }
 
-    /// The age check sits here so it covers Navigate as well as Home: one 10-minute-old fix near the door would otherwise
-    /// jump a trip to step 9, and steps can't go back.
+    func acceptReading(_ reading: LocationReading, now: Date = .now) {
+        switch reading {
+        case .fix(let fix):
+            locationUnusable = false
+            accept(fix, now: now)
+        case .unusable:
+            locationUnusable = true
+            // A recently cached fix stops being usable as soon as the location feed says so.
+            latestFix = nil
+            if startStatus == .finding { startStatus = .chooseRoom(nil) }
+            updateOutdoorGuidance(from: nil, now: now)
+        }
+    }
+
     func accept(_ fix: LocationFix, now: Date = .now) {
         logFix(fix)
-        guard now.timeIntervalSince(fix.sampledAt) <= Self.freshFixAge else { return }
-        latestFix = fix
-        if awaitsLocationStart { updateLocationStart(from: fix) }
-        guard var current = session, current.positioningRuns,
-              (try? current.receive(fix, receivedAt: now)) != nil else { return }
-        session = current
-        keepLegInStep()
+        let isFresh = (0...LocationFix.maximumAge).contains(now.timeIntervalSince(fix.sampledAt))
+        if isFresh { latestFix = fix }
+
+        // A fix arriving after the deadline cannot take over a start already offered as a classroom choice.
+        if startStatus == .finding {
+            if now >= findingDeadline {
+                startStatus = .chooseRoom(nil)
+            } else if retryAfter.map({ fix.sampledAt > $0 }) ?? true {
+                if isFresh {
+                    updateLocationStart(from: fix)
+                } else {
+                    startStatus = .chooseRoom(nil)
+                }
+            }
+        }
+        updateOutdoorGuidance(from: fix, now: now)
+    }
+
+    private func updateOutdoorGuidance(from fix: LocationFix?, now: Date) {
+        guard var current = session, current.positioningRuns else { return }
+        do {
+            let result = try current.receive(fix, receivedAt: now, resolver: resolver)
+            session = current
+            keepLegInStep()
+            if let result { presentReroute(result) }
+        } catch {
+            message = TripMessage(text: Self.failedCall)
+        }
     }
 
     private func updateLocationStart(from fix: LocationFix) {
         switch resolver.resolve(fix: fix, constraints: Constraints(stepFree: inputs.wheelchair)) {
         case .resolved(let endpoint):
-            stopWaitingForLocationStart()
             startStatus = .chosen
             inputs.start = TripStart(endpoint: endpoint, name: "Current location")
-            // Also covers someone who picked a room before GPS resolved.
             requestPlan()
-        case .unresolved(.inaccurateFix): break
-        case .unresolved(let reason): startStatus = .chooseRoom(reason.appMessage)
-        default: startStatus = .chooseRoom(nil)
+        case .unresolved(.inaccurateFix):
+            startStatus = .chooseRoom("Your location isn't accurate enough. Choose a room.")
+        case .unresolved(let reason):
+            startStatus = .chooseRoom(reason.appMessage)
+        default:
+            startStatus = .chooseRoom(nil)
         }
     }
-
-    private func stopWaitingForLocationStart() {
-        awaitsLocationStart = false
-    }
-
-    // `LocationFeed.live()` stays silent on no signal and hides the permission answer, so both are read here. Denied or
-    // approximate location can never produce a usable fix, so those go to "Choose a room" at once.
 
     // MARK: Walk files
 
