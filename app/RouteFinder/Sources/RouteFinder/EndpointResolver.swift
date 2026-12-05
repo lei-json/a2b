@@ -1,11 +1,11 @@
 import Foundation
 import MapStore
 
-public enum EndpointType: String, Sendable, Hashable {
+public enum EndpointType: String, Sendable, Hashable, Codable {
     case indoorRoom = "indoor_room", outdoorPoint = "outdoor_point"
 }
 
-public struct ResolvedEndpoint: Sendable, Hashable {
+public struct ResolvedEndpoint: Sendable, Hashable, Codable {
     public let type: EndpointType
     public let endpoint: Endpoint
     public let room: Room?

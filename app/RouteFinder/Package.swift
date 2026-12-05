@@ -10,7 +10,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "MapStore", resources: [.copy("Resources/a2b_map.sqlite"), .copy("Resources/floorplans")]),
-        .target(name: "RouteFinder", dependencies: ["MapStore"]),
-        .testTarget(name: "RouteFinderTests", dependencies: ["MapStore", "RouteFinder"]),
+        .target(name: "RouteFinder", dependencies: ["MapStore"],
+                resources: [.copy("Resources/preference-contract.json")]),
+        .testTarget(name: "RouteFinderTests", dependencies: ["MapStore", "RouteFinder"],
+                    resources: [.copy("Fixtures/preference-requests.json")]),
     ]
 )

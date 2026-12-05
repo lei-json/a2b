@@ -6,11 +6,11 @@ import MapStore
 /// waiting state; `rerouting` is logged but nothing outside the call can observe it. Time is passed in as `now`, so the
 /// 10 s and 60 s rules can be tested without a clock.
 public struct NavigationSession: Sendable {
-    public enum State: String, Sendable, CaseIterable {
+    public enum State: String, Sendable, CaseIterable, Codable {
         case planned, started, tracking, deviated, rerouting, paused, arrived, ended
     }
 
-    public enum Leg: Sendable, Equatable {
+    public enum Leg: Sendable, Equatable, Codable {
         case outdoor(positioningEnabled: Bool)
         case indoor(positioningEnabled: Bool)
     }
@@ -21,7 +21,7 @@ public struct NavigationSession: Sendable {
     }
 
     /// Outdoor is false in the skeletal product and true with NAV-3; indoor is false until Stretch Goal 2.
-    public struct Positioning: Sendable, Equatable {
+    public struct Positioning: Sendable, Equatable, Codable {
         public let outdoor: Bool
         public let indoor: Bool
 
@@ -31,7 +31,7 @@ public struct NavigationSession: Sendable {
         }
     }
 
-    public enum IndoorPositioningMode: Sendable {
+    public enum IndoorPositioningMode: Sendable, Codable {
         case manual, suggest, automatic
     }
 
@@ -40,14 +40,14 @@ public struct NavigationSession: Sendable {
         public let destination: ResolvedEndpoint
     }
 
-    public enum Trigger: String, Sendable {
+    public enum Trigger: String, Sendable, Codable {
         case plan, selectOption, go, gpsAccurate, indoorPositionConfident
         case stepAdvanced, legEnded, offRouteConfirmed, backOnRoute, rerouteRequested
         case rerouteSucceeded, rerouteFailed, rerouteDestinationReached, unavailableReported, constraintRelaxed
         case appSuspended, resumed, arrivalRule, userArrived, arrivalUndone, arrivalScreenDismissed, cancelled
     }
 
-    public struct Event: Sendable, Equatable {
+    public struct Event: Sendable, Equatable, Codable {
         public let from: State
         public let to: State
         public let trigger: Trigger
@@ -72,6 +72,11 @@ public struct NavigationSession: Sendable {
     public struct RankedRoute: Sendable, Equatable {
         public let route: Route
         public let explanation: String?
+
+        public init(route: Route, explanation: String?) {
+            self.route = route
+            self.explanation = explanation
+        }
     }
 
     /// Everything the options screen needs. `options` is in ranked order and the first is already selected.
@@ -79,6 +84,12 @@ public struct NavigationSession: Sendable {
         public var session: NavigationSession
         public let options: [RankedRoute]
         public let ranking: RankedResult
+    }
+
+    public struct PreviewRanking: Sendable {
+        fileprivate let ranking: RankedResult
+        fileprivate let paths: [RoutePath]
+        fileprivate let baselineLabels: [SearchLabel]
     }
 
     /// `Outcome` isn't an `Error`, so `plan` wraps whatever `baselineRoute` answered.
@@ -213,24 +224,39 @@ public struct NavigationSession: Sendable {
                     search: search, now: now, indoorPositioningMode: indoorPositioningMode) {
         case .failure(let failure): return .failure(failure)
         case .success(var session):
-            let baseline = session.activeRoute.path
-            let (ranking, found) = await RankedResult.rankedAlternatives(
-                tripId: session.id.uuidString, search: search, origin: origin.endpoint, destination: destination.endpoint,
-                constraints: session.constraints, baseline: baseline, preference: preference, weather: weather)
-            let offered = ranking.options.compactMap { option in found.paths.first { $0.pathID == option.routeId } }
-            let baselineLabels = preference?.preset == .stayIndoors ? found.baselineLabels
-                : found.baselineLabels.filter { $0 != .allIndoor }
-            session.attachOptions(offeredPaths: offered, baselineLabels: baselineLabels, now: now, search: search)
-            let options = ranking.options.compactMap { option in
-                session.options.first { $0.path.pathID == option.routeId }.map {
-                    RankedRoute(route: $0, explanation: option.explanation)
-                }
-            }
-            if let top = options.first, top.route.path.pathID != session.selectedPathID {
-                session.activate(top.route)
-            }
-            return .success(PlannedTrip(session: session, options: options, ranking: ranking))
+            let preview = await session.rankPreview(preference: preference, weather: weather, search: search)
+            let options = session.applyPreview(preview, search: search, now: now)
+            return .success(PlannedTrip(session: session, options: options, ranking: preview.ranking))
         }
+    }
+
+    /// Ranks the existing baseline so preview options can arrive after the baseline is ready to use.
+    public func rankPreview(preference: Preference?, weather: WeatherContext?, search: RouteSearch) async -> PreviewRanking {
+        let baseline = options[0]
+        let (ranking, found) = await RankedResult.rankedAlternatives(
+            tripId: id.uuidString, search: search, origin: baseline.origin, destination: destination.endpoint,
+            constraints: constraints, baseline: baseline.path, preference: preference, weather: weather)
+        let offered = ranking.options.compactMap { option in found.paths.first { $0.pathID == option.routeId } }
+        let baselineLabels = preference?.preset == .stayIndoors ? found.baselineLabels
+            : found.baselineLabels.filter { $0 != .allIndoor }
+        return PreviewRanking(ranking: ranking, paths: offered, baselineLabels: baselineLabels)
+    }
+
+    public mutating func applyPreview(_ preview: PreviewRanking, search: RouteSearch, now: Date,
+                                      preservingSelection: Bool = false) -> [RankedRoute] {
+        guard state == .planned, preview.ranking.tripId == id.uuidString else { return [] }
+        let previousSelection = selectedPathID
+        attachOptions(offeredPaths: preview.paths, baselineLabels: preview.baselineLabels, now: now, search: search)
+        let ranked = preview.ranking.options.compactMap { option in
+            options.first { $0.path.pathID == option.routeId }.map {
+                RankedRoute(route: $0, explanation: option.explanation)
+            }
+        }
+        if !(preservingSelection && selectedPathID == previousSelection),
+           let top = ranked.first, top.route.path.pathID != selectedPathID {
+            activate(top.route)
+        }
+        return ranked
     }
 
     private init(id: UUID, destination: ResolvedEndpoint, constraints: Constraints, positioning: Positioning,
@@ -816,5 +842,94 @@ public struct NavigationSession: Sendable {
             attemptedDeviationReroute = false
         }
         events.append(Event(from: previous, to: next, trigger: trigger))
+    }
+}
+
+extension NavigationSession {
+    /// A copy of the preview or active guidance. Position samples and rate-limit timers are transient.
+    public struct Checkpoint: Sendable, Codable {
+        fileprivate let version: Int
+        fileprivate let state: State
+        fileprivate let destination: ResolvedEndpoint
+        fileprivate let destinationPoint: MapPoint
+        fileprivate let positioning: Positioning
+        fileprivate let indoorPositioningMode: IndoorPositioningMode
+        fileprivate let leg: Leg
+        fileprivate let constraints: Constraints
+        fileprivate let routeHistory: [Route]
+        fileprivate let options: [Route]
+        fileprivate let optionLabels: [String: [SearchLabel]]
+        fileprivate let selectedPathID: String
+        fileprivate let stepIndex: Int
+        fileprivate let events: [Event]
+        fileprivate let activeRouteBlocked: Bool
+        fileprivate let spanTravel: [Int: Bool]
+        fileprivate let arrivalAwaitsDeparture: Bool
+    }
+
+    public func checkpoint() -> Checkpoint? {
+        guard state == .planned || isGuiding || state == .paused else { return nil }
+        return Checkpoint(version: 1, state: state, destination: destination, destinationPoint: destinationPoint,
+                          positioning: positioning, indoorPositioningMode: indoorPositioningMode, leg: leg,
+                          constraints: constraints, routeHistory: routeHistory, options: options,
+                          optionLabels: optionLabels, selectedPathID: selectedPathID, stepIndex: stepIndex,
+                          events: events, activeRouteBlocked: activeRouteBlocked, spanTravel: spanTravel,
+                          arrivalAwaitsDeparture: arrivalAwaitsDeparture)
+    }
+
+    /// The caller checks the map package before restoring because route and exclusion IDs are package-specific.
+    public static func restore(_ checkpoint: Checkpoint) -> NavigationSession? {
+        guard checkpoint.version == 1,
+              [.planned, .started, .tracking, .deviated, .paused].contains(checkpoint.state),
+              let baseline = checkpoint.options.first, baseline.role == .baseline,
+              let active = checkpoint.routeHistory.last,
+              active.instructions.indices.contains(checkpoint.stepIndex),
+              checkpoint.options.contains(where: { $0.path.pathID == checkpoint.selectedPathID }),
+              checkpoint.events.last?.to == checkpoint.state,
+              (checkpoint.routeHistory + checkpoint.options).allSatisfy({
+                  $0.tripID == baseline.tripID && $0.packageChecksum == baseline.packageChecksum && $0.canRestore
+              }) else { return nil }
+
+        var session = NavigationSession(id: baseline.tripID, destination: checkpoint.destination,
+                                        constraints: checkpoint.constraints, positioning: checkpoint.positioning,
+                                        baseline: baseline, indoorPositioningMode: checkpoint.indoorPositioningMode)
+        session.destinationPoint = checkpoint.destinationPoint
+        session.activeRoute = active
+        session.routeHistory = checkpoint.routeHistory
+        session.options = checkpoint.options
+        session.optionLabels = checkpoint.optionLabels
+        session.selectedPathID = checkpoint.selectedPathID
+        session.stepIndex = checkpoint.stepIndex
+        session.leg = checkpoint.leg
+        session.state = checkpoint.state == .planned ? .planned : .started
+        session.events = checkpoint.events + [Event(from: checkpoint.state, to: session.state, trigger: .resumed)]
+        session.activeRouteBlocked = checkpoint.activeRouteBlocked
+        session.spanTravel = checkpoint.spanTravel
+        session.arrivalAwaitsDeparture = checkpoint.arrivalAwaitsDeparture
+        return session
+    }
+}
+
+private extension Route {
+    var canRestore: Bool {
+        let edges = path.halfEdges.indices
+        guard !edges.isEmpty, !instructions.isEmpty, !legs.isEmpty,
+              path.nodeIDs.count == edges.count + 1,
+              path.segmentTimesMS.count == edges.count, path.segmentLengthsMM.count == edges.count,
+              geometry.count == edges.count,
+              geometry.enumerated().allSatisfy({ $0.offset == $0.element.edgeOccurrence }),
+              instructions.allSatisfy({ $0.edgeOccurrences.allSatisfy(edges.contains) }) else { return false }
+
+        var nextEdge = 0
+        var nextStep = 0
+        for leg in legs {
+            guard leg.edgeOccurrences.lowerBound == nextEdge, !leg.edgeOccurrences.isEmpty,
+                  leg.edgeOccurrences.upperBound <= edges.count,
+                  leg.instructions.lowerBound == nextStep,
+                  leg.instructions.upperBound <= instructions.count else { return false }
+            nextEdge = leg.edgeOccurrences.upperBound
+            nextStep = leg.instructions.upperBound
+        }
+        return nextEdge == edges.count && nextStep == instructions.count
     }
 }

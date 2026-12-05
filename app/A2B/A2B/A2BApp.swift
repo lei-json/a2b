@@ -1,4 +1,5 @@
 import CoreLocation
+import Foundation
 import MapStore
 import RouteFinder
 import SwiftUI
@@ -7,7 +8,10 @@ import UIKit
 @main
 struct A2BApp: App {
     @State private var world: (model: TripModel, scene: MapScene)? = {
-        guard let model = try? TripModel() else { return nil }
+        let endpoint = Bundle.main.object(forInfoDictionaryKey: "A2BPreferenceProxyURL") as? String
+        let interpreter = endpoint.flatMap { URL(string: $0) }.flatMap { PreferenceInterpreter(proxyURL: $0) }
+        guard let model = try? TripModel(weather: CampusWeather(provider: .annArborNWS),
+                                         preferenceInterpreter: interpreter, tripStore: .live) else { return nil }
         return (model, MapScene(graph: model.graph))
     }()
 
@@ -28,6 +32,7 @@ struct A2BApp: App {
 struct RootView: View {
     let model: TripModel
     let scene: MapScene
+    @Environment(\.scenePhase) private var scenePhase
     @State private var backgroundLocation: CLBackgroundActivitySession?
     @State private var search: SearchMode?
     @State private var panelHeight: CGFloat = 0
@@ -48,7 +53,18 @@ struct RootView: View {
             .sheet(item: $search) { (mode: SearchMode) in
                 SearchSheet(model: model, mode: mode)
             }
+            .alert("Continue to \(model.savedTripDestination ?? "")?",
+                   isPresented: Binding(get: { model.savedTripDestination != nil }, set: { _ in })) {
+                Button("Continue trip") { model.continueSavedTrip() }
+                Button("Start over", role: .cancel) { model.discardSavedTrip() }
+            }
             .task { model.beginLocating() }
+            .task(id: scenePhase) {
+                if scenePhase == .active { await model.refreshWeather() }
+            }
+            .onChange(of: scenePhase) {
+                if scenePhase == .background { model.checkpointTrip() }
+            }
             .onChange(of: model.needsBackgroundLocation, initial: true) { _, needsLocation in
                 // Keep the existing stream eligible for lock-screen updates only during outdoor guidance.
                 if needsLocation {

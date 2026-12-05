@@ -40,7 +40,7 @@ public struct RoomAlias: Sendable, Hashable {
     public init(key: String, roomID: String) { self.key = key; self.roomID = roomID }
 }
 
-public struct Room: Sendable, Hashable {
+public struct Room: Sendable, Hashable, Codable {
     public let roomID: String
     public let buildingID: String
     public let floorID: String

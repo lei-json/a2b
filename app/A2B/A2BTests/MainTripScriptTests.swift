@@ -5,6 +5,7 @@ import RouteFinder
 import Testing
 
 /// The main trip's video script, headless, through the same `TripModel` intents the screens send.
+@MainActor
 @Test func mainTripVideoScript() async throws {
     let model = try TripModel(launch: LaunchOptions(arguments: []))
     let now = Date.now
@@ -120,6 +121,7 @@ import Testing
 
 private let demoStart = MapPoint(x: 276339.9, y: 4685831.3)
 
+@MainActor
 @Test(arguments: ["inaccurate", "unusable", "timeout"])
 func nav3RoomFallbackRequiresAnExplicitGPSRetry(reason: String) throws {
     let model = try TripModel(launch: LaunchOptions(arguments: []))
@@ -154,6 +156,7 @@ func nav3RoomFallbackRequiresAnExplicitGPSRetry(reason: String) throws {
     #expect(model.inputs.start?.name == "Current location")
 }
 
+@MainActor
 @Test func nav3LiveReadingWorkflowEndsBackgroundDeliveryOnArrivalAndRestoresItOnUndo() async throws {
     let model = try TripModel(launch: LaunchOptions(arguments: []))
     let now = Date.now
@@ -181,6 +184,7 @@ func nav3RoomFallbackRequiresAnExplicitGPSRetry(reason: String) throws {
     #expect(!model.needsBackgroundLocation)
 }
 
+@MainActor
 @Test func nav3UnusableReadingClearsGPSWithoutChangingASelectedStart() throws {
     let model = try TripModel(launch: LaunchOptions(arguments: []))
     let now = Date.now
@@ -199,6 +203,7 @@ func nav3RoomFallbackRequiresAnExplicitGPSRetry(reason: String) throws {
     #expect(model.inputs.start == nil)
 }
 
+@MainActor
 @Test func nav3ManualRecoveryStopsUsingGPSAfterAnUnusableReading() async throws {
     let model = try TripModel(launch: LaunchOptions(arguments: []))
     let now = Date.now

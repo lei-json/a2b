@@ -50,7 +50,7 @@ func standardCost(_ kind: Edge.Kind, _ transitionType: Edge.TransitionType?, len
 }
 
 /// Which search found a path. `description` is the label proposal 4.4.2 stores: standard, all-indoor, …, penalty-k.
-public enum SearchLabel: Sendable, Hashable, CustomStringConvertible {
+public enum SearchLabel: Sendable, Hashable, CustomStringConvertible, Codable {
     case standard, allIndoor, mostlyOutdoor, excludeStairs
     case penalty(Int)
 

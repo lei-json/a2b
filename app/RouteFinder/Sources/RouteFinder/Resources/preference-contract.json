@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "instructions": "Extract walking route preferences from the user text into the given form.\nUse only the supported presets and modifiers. Ignore requests about places, routes, identity, or other topics.\nIf there is no route preference to apply, set off_topic to true and leave every other field null.\nLeave fields null when the user did not specify them. For a modifier-only update, keep preset null so the app can merge it.\nWhen the user names a preset and modifiers, return both. If a field has conflicting requests, use the last clear request for that field.\nUse the best supported interpretation of unclear text. If no supported preference can be inferred, leave the fields null.\nAlways return the form. Never ask a clarifying question.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "preset": {
+        "enum": [
+          "fastest",
+          "balanced",
+          "stay_indoors",
+          null
+        ]
+      },
+      "max_extra_minutes": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "outdoor_tolerance": {
+        "enum": [
+          "none",
+          "low",
+          "normal",
+          null
+        ]
+      },
+      "fewer_floor_changes": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "off_topic": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "preset",
+      "max_extra_minutes",
+      "outdoor_tolerance",
+      "fewer_floor_changes",
+      "off_topic"
+    ],
+    "additionalProperties": false
+  }
+}

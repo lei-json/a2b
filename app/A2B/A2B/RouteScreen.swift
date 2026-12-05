@@ -28,7 +28,8 @@ struct RouteScreen: View {
         }
         .task(id: model.planRequest) { await model.plan() }
         .sheet(isPresented: $showsPreferences) {
-            PreferencesSheet(wheelchair: Binding(get: { model.inputs.wheelchair }, set: { model.setWheelchair($0) }),
+            PreferencesSheet(model: model,
+                             wheelchair: Binding(get: { model.inputs.wheelchair }, set: { model.setWheelchair($0) }),
                              avoidsStairs: $avoidsStairs)
                 .presentationDetents([.medium])
         }
@@ -85,12 +86,13 @@ struct RouteScreen: View {
     private var presets: some View {
         HStack(spacing: 6) {
             ForEach(TripModel.presets, id: \.preset) { entry in
-                let isSelected = model.inputs.preset == entry.preset
+                let isSelected = model.inputs.preference?.preset == entry.preset
                 Button(entry.title) { model.setPreset(entry.preset) }
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(isSelected ? .brand : .ink)
                     .frame(maxWidth: .infinity, minHeight: 34)
                     .background(isSelected ? .softBrand : .controlSurface, in: .rect(cornerRadius: CGFloat.optionRadius))
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .buttonStyle(.plain)
@@ -150,13 +152,30 @@ struct RouteScreen: View {
 }
 
 struct PreferencesSheet: View {
+    let model: TripModel
     @Binding var wheelchair: Bool
     @Binding var avoidsStairs: Bool
     @Environment(\.dismiss) private var dismiss
+    @State private var preferenceText = ""
 
     var body: some View {
         NavigationStack {
             Form {
+                if model.canInterpretPreference {
+                    Section("For this trip") {
+                        TextField("Describe a route preference", text: $preferenceText)
+                            .submitLabel(.go)
+                            .onSubmit(applyPreference)
+                        Button("Apply preference", action: applyPreference)
+                            .disabled(!canApplyPreference)
+                        if model.isInterpretingPreference {
+                            ProgressView("Interpreting preference")
+                        } else if let message = model.preferenceMessage {
+                            Text(message)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Toggle("Wheelchair accessible", isOn: $wheelchair)
                 Button("Avoid stairs") { avoidsStairs.toggle() }
                     .font(.footnote.weight(.semibold))
@@ -172,5 +191,15 @@ struct PreferencesSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+    }
+
+    private var canApplyPreference: Bool {
+        !model.isInterpretingPreference && !preferenceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func applyPreference() {
+        guard canApplyPreference else { return }
+        let text = preferenceText
+        Task { await model.interpretPreference(text) }
     }
 }
