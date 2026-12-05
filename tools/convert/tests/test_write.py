@@ -161,6 +161,47 @@ def test_package_format(tmp_path):
     assert con.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
 
 
+@pytest.mark.parametrize(("key", "value"), [
+    ("package_version", None),
+    ("built_at", ""),
+    ("attribution", " \t\n"),
+    ("node_count", "0"),
+    ("edge_count", "0"),
+    ("room_count", "0"),
+    ("node_count", "-1"),
+    ("edge_count", "many"),
+    ("schema_version", None),
+    ("schema_version", "invalid"),
+    ("schema_version", "0"),
+    ("schema_version", "-1"),
+    ("schema_version", "2"),
+    ("coverage", "invalid"),
+    ("crs", "EPSG:4326"),
+    ("checksum", "0" * 64),
+])
+def test_staged_manifest_failure_keeps_previous_package(tmp_path, monkeypatch, key, value):
+    from a2b_convert import write
+
+    assert build(tmp_path, clean()).problems == []
+    saved_package = tmp_path / "build/a2b_map.sqlite"
+    previous_bytes = saved_package.read_bytes()
+    validate_manifest = write.validate_manifest
+
+    def damage_then_validate(con, path):
+        # Change the written manifest just before the real read-back. The map rows are still valid.
+        if value is None:
+            con.execute("DELETE FROM manifest WHERE key = ?", (key,))
+        else:
+            con.execute("UPDATE manifest SET value = ? WHERE key = ?", (value, key))
+        validate_manifest(con, path)
+
+    monkeypatch.setattr(write, "validate_manifest", damage_then_validate)
+    with pytest.raises(RuntimeError, match=f"manifest {key}"):
+        build(tmp_path, clean())
+    assert saved_package.read_bytes() == previous_bytes
+    assert not (tmp_path / "build.tmp").exists()
+
+
 def test_build_leaves_no_open_handles(tmp_path):
     """Windows drives (WSL /mnt/c) refuse to rename build.tmp/ while any file in it is open."""
     import os

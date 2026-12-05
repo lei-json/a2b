@@ -36,6 +36,13 @@ let repositoryRoot = URL(filePath: #filePath).deletingLastPathComponent().append
     #expect(graph.directory.buildings.count == count("buildings"))
     #expect(graph.directory.names.count == count("building_names"))
     #expect(graph.crs == "EPSG:32617")
+    var versionQuery: OpaquePointer?
+    try #require(sqlite3_prepare_v2(db, "SELECT value FROM manifest WHERE key = 'package_version'",
+                                  -1, &versionQuery, nil) == SQLITE_OK)
+    defer { sqlite3_finalize(versionQuery) }
+    try #require(sqlite3_step(versionQuery) == SQLITE_ROW)
+    let storedVersion = try #require(sqlite3_column_text(versionQuery, 0))
+    #expect(graph.packageVersion == String(cString: storedVersion))
     let resolver = EndpointResolver(graph: graph, search: try RouteSearch.build(graph).get())
     for room in graph.directory.rooms {
         guard case .resolved(let resolved) = resolver.resolve(roomID: room.roomID) else {
@@ -57,20 +64,69 @@ let repositoryRoot = URL(filePath: #filePath).deletingLastPathComponent().append
 }
 
 @Test(arguments: [("UPDATE manifest SET value = '2' WHERE key = 'schema_version'", MapStoreError.schemaTooNew(2)),
+                  ("UPDATE manifest SET value = '2' WHERE key = 'schema_version'; DELETE FROM manifest WHERE key = 'coverage'",
+                   MapStoreError.schemaTooNew(2)),
+                  ("UPDATE manifest SET value = 'wrong digest' WHERE key = 'checksum'", nil),
                   ("UPDATE edges SET length_m = length_m + 1 WHERE edge_id = 1", nil)])
 func loaderRefusesATamperedPackage(sql: String, expected: MapStoreError?) throws {
-    let copy = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).sqlite")
-    try FileManager.default.copyItem(at: dataURL("A2B_PACKAGE"), to: copy)
-    defer { try? FileManager.default.removeItem(at: copy) }
-    var db: OpaquePointer?
-    #expect(sqlite3_open(copy.path, &db) == SQLITE_OK)
-    #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
-    sqlite3_close(db)
-    switch (loadPackage(at: copy), expected) {
+    switch (try loadModifiedPackage(sql: sql), expected) {
     case (.failure(let error), .some(let expected)): #expect(error == expected)
     case (.failure(.checksumMismatch), nil): break
     case (let result, _): Issue.record("expected a refusal, got \(result)")
     }
+}
+
+@Test(arguments: ["package_version", "schema_version", "coverage", "crs", "buildings", "built_at",
+                  "source_commit", "tool_version", "node_count", "edge_count", "room_count", "attribution", "checksum"])
+func loaderRejectsMissingAndBlankManifestFields(key: String) throws {
+    // These edits leave the map rows and their recomputed checksum alone.
+    for sql in ["DELETE FROM manifest WHERE key = '\(key)'",
+                "UPDATE manifest SET value = '' WHERE key = '\(key)'",
+                "UPDATE manifest SET value = char(9, 10, 32) WHERE key = '\(key)'"] {
+        try expectMalformedManifest(sql: sql, key: key)
+    }
+}
+
+@Test(arguments: [("node_count", "0"), ("edge_count", "0"), ("room_count", "0"),
+                  ("node_count", "-1"), ("edge_count", "many"), ("room_count", "1.5"),
+                  ("schema_version", "invalid"), ("schema_version", "0"), ("schema_version", "-1"),
+                  ("coverage", "invalid"), ("crs", "EPSG:4326")])
+func loaderRejectsInvalidManifestValues(key: String, value: String) throws {
+    try expectMalformedManifest(sql: "UPDATE manifest SET value = '\(value)' WHERE key = '\(key)'", key: key)
+}
+
+@Test(arguments: ["skeletal", "mvp", "sg1", "sg2"])
+func loaderAcceptsDocumentedCoverageAndExtraManifestFields(coverage: String) throws {
+    let graph = try loadModifiedPackage(sql: """
+        UPDATE manifest SET value = '\(coverage)' WHERE key = 'coverage';
+        UPDATE manifest SET value = 'unknown' WHERE key = 'source_commit';
+        INSERT INTO manifest VALUES ('future_field', 'extra build information');
+        """).get()
+    #expect(graph.packageVersion != nil)
+}
+
+private func expectMalformedManifest(sql: String, key: String) throws {
+    let result = try loadModifiedPackage(sql: sql)
+    // Check the reported field so a failure elsewhere cannot make this case pass.
+    guard case .failure(.malformed(let message)) = result else {
+        Issue.record("expected a malformed manifest for \(key), got \(result)")
+        return
+    }
+    #expect(message.hasPrefix("manifest \(key) "))
+}
+
+private func loadModifiedPackage(sql: String) throws -> Result<MapGraph, MapStoreError> {
+    // Use a disposable copy so these tests never change the input package or app assets.
+    let copy = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).sqlite")
+    try FileManager.default.copyItem(at: dataURL("A2B_PACKAGE"), to: copy)
+    defer { try? FileManager.default.removeItem(at: copy) }
+    do {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        try #require(sqlite3_open(copy.path, &db) == SQLITE_OK)
+        try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+    }
+    return loadPackage(at: copy)
 }
 
 @Test func loaderReportsAMissingPackage() {

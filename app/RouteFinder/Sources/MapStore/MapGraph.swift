@@ -8,9 +8,12 @@ public struct MapGraph: Sendable {
     public let directory: MapDirectory
     public let crs: String
     public let checksum: String
+    /// Loaded packages have a version. A graph built directly in Swift can leave it nil.
+    public let packageVersion: String?
 
     public init(nodes: [Node], edges: [Edge], floors: [Floor], landings: [Landing], checksum: String,
-                directory: MapDirectory = MapDirectory(), crs: String = "EPSG:32617") {
+                directory: MapDirectory = MapDirectory(), crs: String = "EPSG:32617",
+                packageVersion: String? = nil) {
         self.nodes = nodes
         self.edges = edges
         self.floors = floors
@@ -18,6 +21,7 @@ public struct MapGraph: Sendable {
         self.directory = directory
         self.crs = crs
         self.checksum = checksum
+        self.packageVersion = packageVersion
     }
 }
 

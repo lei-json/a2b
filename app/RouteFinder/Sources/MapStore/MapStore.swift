@@ -14,24 +14,52 @@ public enum MapStoreError: Error, Equatable {
 let checksumTables = ["buildings", "building_names", "floors", "nodes", "edges", "rooms", "aliases", "connectors",
                       "vertical_links", "vertical_landings", "entrances"]
 
-/// `loadPackage` (proposal 4.6.1): opens the package read-only, refuses a schema newer than 1 or a checksum that
-/// does not match the manifest, and returns the shared graph.
+/// Check the read-only package before handing its graph to routing.
 public func loadPackage(at url: URL) -> Result<MapGraph, MapStoreError> {
     Result { () throws(MapStoreError) -> MapGraph in
         let db = try openReadOnly(url)
         defer { sqlite3_close(db) }
-        let manifest = Dictionary(try rows(db, "SELECT key, value FROM manifest") { row throws(MapStoreError) in
-                                    (try row.string(0), try row.string(1)) },
-                                  uniquingKeysWith: { first, _ in first })
-        guard let version = manifest["schema_version"].flatMap(Int.init), let checksum = manifest["checksum"] else {
-            throw .malformed("manifest has no schema_version or checksum")
+        let manifest: [String: String] = Dictionary(try rows(db, "SELECT key, value FROM manifest WHERE typeof(value) = 'text'") {
+            row throws(MapStoreError) in
+            // Use the SQLite byte length so an embedded zero byte cannot hide the rest of a value.
+            let bytes = UnsafeBufferPointer(start: sqlite3_column_text(row.statement, 1),
+                                            count: Int(sqlite3_column_bytes(row.statement, 1)))
+            guard let value = String(bytes: bytes, encoding: .utf8) else {
+                throw .malformed("manifest value is not valid UTF-8")
+            }
+            return (try row.string(0), value)
+        }, uniquingKeysWith: { first, _ in first })
+        // A newer format may use different fields. Check its version before expecting schema 1's fields.
+        guard let versionText = manifest["schema_version"],
+              versionText.utf8.allSatisfy({ (48...57).contains($0) }),
+              let version = Int(versionText), version > 0 else {
+            throw .malformed("manifest schema_version must be a positive decimal integer")
         }
         guard version <= 1 else { throw .schemaTooNew(version) }
+
+        let requiredFields = ["package_version", "schema_version", "coverage", "crs", "buildings", "built_at",
+                              "source_commit", "tool_version", "node_count", "edge_count", "room_count",
+                              "attribution", "checksum"]
+        for key in requiredFields {
+            // The guard unwraps the value only if it exists and contains more than whitespace.
+            guard let value = manifest[key], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw .malformed("manifest \(key) is missing or blank")
+            }
+        }
+        guard let coverage = manifest["coverage"], ["skeletal", "mvp", "sg1", "sg2"].contains(coverage) else {
+            throw .malformed("manifest coverage is unsupported")
+        }
+        // The renderer and GPS conversion expect coordinates in this system.
+        guard let crs = manifest["crs"], crs == "EPSG:32617" else {
+            throw .malformed("manifest crs is unsupported")
+        }
+        guard let checksum = manifest["checksum"] else { throw .malformed("manifest checksum is missing") }
+        guard let packageVersion = manifest["package_version"] else { throw .malformed("manifest package_version is missing") }
         let computed = try checksumV1(db)
         guard computed == checksum else { throw .checksumMismatch(manifest: checksum, computed: computed) }
         // Every NOT NULL column is read as required: a NULL or an unknown value refuses the package rather than
         // becoming 0, "" or nil and routing on it.
-        return MapGraph(
+        let graph = MapGraph(
             nodes: try rows(db, "SELECT node_id, kind, floor_id, level, x, y, ref_id FROM nodes ORDER BY node_id") {
                 row throws(MapStoreError) in
                 Node(nodeID: try row.int(0), kind: try row.value(1), floorID: row.optionalString(2),
@@ -82,7 +110,20 @@ public func loadPackage(at url: URL) -> Result<MapGraph, MapStoreError> {
                 aliases: try rows(db, "SELECT alias_key, room_id FROM aliases ORDER BY alias_key, room_id") {
                     row throws(MapStoreError) in
                     RoomAlias(key: try row.string(0), roomID: try row.string(1))
-                }), crs: manifest["crs"] ?? "")
+                }), crs: crs, packageVersion: packageVersion)
+
+        // Each array has one element per stored row, so there is no need to query the tables again.
+        for (key, actual) in [("node_count", graph.nodes.count), ("edge_count", graph.edges.count),
+                              ("room_count", graph.directory.rooms.count)] {
+            guard let recorded = manifest[key], recorded.utf8.allSatisfy({ (48...57).contains($0) }) else {
+                throw .malformed("manifest \(key) must be a nonnegative decimal integer")
+            }
+            // Strip leading zeroes on both sides. Comparing text avoids integer overflow on a bad count.
+            guard recorded.drop(while: { $0 == "0" }) == String(actual).drop(while: { $0 == "0" }) else {
+                throw .malformed("manifest \(key) does not match the stored rows")
+            }
+        }
+        return graph
     }
 }
 
