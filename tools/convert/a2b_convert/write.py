@@ -15,6 +15,11 @@ from .load import EPSG, Source
 
 SCHEMA = Path(__file__).with_name("schema.sql").read_text()
 SCHEMA_VERSION = 1
+MANIFEST_FIELDS = (
+    "package_version", "schema_version", "coverage", "crs", "buildings", "built_at", "source_commit",
+    "tool_version", "node_count", "edge_count", "room_count", "attribution", "checksum",
+)
+COUNT_TABLES = (("node_count", "nodes"), ("edge_count", "edges"), ("room_count", "rooms"))
 # The exact credit the app shows wherever it displays outdoor map data (ODbL; handed to NAV-3).
 ATTRIBUTION = "© OpenStreetMap contributors, ODbL — openstreetmap.org/copyright"
 TOOL_VERSION = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]["version"]
@@ -141,6 +146,37 @@ def write(path: Path, src: Source, floors: dict, tables: dict, build_number: int
     with closing(sqlite3.connect(path, isolation_level=None)) as con:
         fill(con, path, data, src, build_number)
 
+def manifest_counts(con: sqlite3.Connection) -> dict[str, str]:
+    # COUNT(*) asks SQLite how many rows actually made it into each table.
+    return {key: str(con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]) for key, table in COUNT_TABLES}
+
+
+def validate_manifest(con: sqlite3.Connection, path: Path) -> None:
+    """Read back the staged manifest. Raising an error stops the build before it replaces the previous package."""
+    manifest = dict(con.execute("SELECT key, value FROM manifest"))
+    version = manifest.get("schema_version")
+    if not isinstance(version, str) or version.lstrip("0") != str(SCHEMA_VERSION):
+        raise RuntimeError("manifest schema_version is invalid or unsupported")
+    for key in MANIFEST_FIELDS:
+        value = manifest.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError(f"manifest {key} is missing, blank, or not text")
+    if manifest["coverage"] not in ("skeletal", "mvp", "sg1", "sg2"):
+        raise RuntimeError("manifest coverage is unsupported")
+    if manifest["crs"] != f"EPSG:{EPSG}":
+        raise RuntimeError("manifest crs is unsupported")
+
+    # Accept decimal digits with leading zeroes. Compare as text to avoid converting an oversized count.
+    for key, actual in manifest_counts(con).items():
+        recorded = manifest[key]
+        if not re.fullmatch(r"[0-9]+", recorded):
+            raise RuntimeError(f"manifest {key} must be a nonnegative decimal integer")
+        if (recorded.lstrip("0") or "0") != actual:
+            raise RuntimeError(f"manifest {key} does not match the stored rows")
+    if manifest["checksum"] != checksum(path):
+        raise RuntimeError("manifest checksum does not match the stored rows")
+
+
 def fill(con: sqlite3.Connection, path: Path, data: dict, src: Source, build_number: int) -> None:
     """Package output steps 2 to 9: schema, one transaction, manifest with checksum, final checks, VACUUM."""
     con.executescript(SCHEMA)
@@ -165,13 +201,12 @@ def fill(con: sqlite3.Connection, path: Path, data: dict, src: Source, build_num
         "built_at": f"{now:%Y-%m-%dT%H:%M:%S}.{now.microsecond // 1000:03d}Z",
         "source_commit": source_commit(src.root),
         "tool_version": TOOL_VERSION,
-        "node_count": str(len(data["nodes"])),
-        "edge_count": str(len(data["edges"])),
-        "room_count": str(len(data["rooms"])),
+        **manifest_counts(con),
         "attribution": ATTRIBUTION,
         "checksum": checksum(path),
     }
     con.executemany("INSERT INTO manifest VALUES (?, ?)", sorted(manifest.items()))
+    validate_manifest(con, path)
     if bad := con.execute("PRAGMA foreign_key_check").fetchall():
         raise RuntimeError(f"foreign_key_check failed: {bad[:5]}")
     if (ok := con.execute("PRAGMA integrity_check").fetchone()[0]) != "ok":
