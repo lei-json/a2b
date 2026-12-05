@@ -4,10 +4,11 @@ import MapStore
 import RouteFinder
 import Testing
 
-/// The main trip's video script, headless, through `TripModel`. The only app test: it runs the same intents the screens send.
+/// The main trip's video script, headless, through the same `TripModel` intents the screens send.
 @Test func mainTripVideoScript() async throws {
-    let model = try TripModel(launch: LaunchOptions(arguments: ["--start", "276339.9,4685831.3"]))
-    model.beginLocating()
+    let model = try TripModel(launch: LaunchOptions(arguments: []))
+    let now = Date.now
+    model.acceptReading(.fix(LocationFix(point: demoStart, accuracyM: 5, sampledAt: now)), now: now)
     // GPS picks no start until the user says they're outdoors.
     #expect(model.screen == .start)
     #expect(model.inputs.start == nil)
@@ -17,12 +18,12 @@ import Testing
     #expect(UnresolvedReason.inaccurateFix.appMessage == UnresolvedReason.inaccurateFix.message)
 
     // Back undoes the choice, so a mistaken indoors or outdoors can be changed.
-    model.useCurrentLocation()
+    model.useCurrentLocation(now: now)
     #expect(model.screen == .home)
     model.chooseStartAgain()
     #expect(model.screen == .start)
     #expect(model.inputs.start == nil)
-    model.useCurrentLocation()
+    model.useCurrentLocation(now: now)
     #expect(model.screen == .home)
     #expect(model.startStatus == .chosen)
 
@@ -65,6 +66,7 @@ import Testing
     #expect(model.screen == .navigate)
     #expect(model.session?.state == .started)
     #expect(model.isWaitingForGPS(at: .now))
+    #expect(model.needsBackgroundLocation)
     #expect(model.hasLaterIndoorLeg && !model.routeEndsOutdoors)
 
     // The replayed walk moves outdoor steps, then waits at the door for "I'm inside". Each fix arrives when it was taken.
@@ -76,6 +78,7 @@ import Testing
     #expect(model.isOutdoors)
     model.goInside()
     #expect(!model.isOutdoors)
+    #expect(!model.needsBackgroundLocation)
     #expect(model.session?.currentInstruction.kind == .enterBuilding)
 
     // Tap to "Turn right toward room 1540", block it, and see the route change.
@@ -113,4 +116,130 @@ import Testing
     #expect(model.session?.currentInstruction.kind != .start)
     #expect(model.session?.currentInstruction.landmark?.number != "1332")
     #expect(model.session?.lastConfirmedLandmark?.number == "1332")
+}
+
+private let demoStart = MapPoint(x: 276339.9, y: 4685831.3)
+
+@Test(arguments: ["inaccurate", "unusable", "timeout"])
+func nav3RoomFallbackRequiresAnExplicitGPSRetry(reason: String) throws {
+    let model = try TripModel(launch: LaunchOptions(arguments: []))
+    let now = Date(timeIntervalSinceReferenceDate: 1000)
+    model.useCurrentLocation(now: now)
+    let goodTime = now.addingTimeInterval(11)
+    switch reason {
+    case "inaccurate":
+        model.acceptReading(.fix(LocationFix(point: demoStart, accuracyM: 20.001, sampledAt: now)), now: now)
+    case "unusable":
+        model.acceptReading(.unusable, now: now)
+    default:
+        #expect(model.startStatus(at: now.addingTimeInterval(9.999)) == .finding)
+        #expect(model.startStatus(at: now.addingTimeInterval(10)) == .chooseRoom(nil))
+    }
+    let good = LocationFix(point: demoStart, accuracyM: 20, sampledAt: goodTime)
+    model.acceptReading(.fix(good), now: goodTime)
+    guard case .chooseRoom = model.startStatus else {
+        Issue.record("The later fix should leave the classroom fallback in place")
+        return
+    }
+    #expect(model.inputs.start == nil)
+    model.useCurrentLocation(now: goodTime)
+    #expect(model.startStatus == .finding)
+    #expect(model.inputs.start == nil)
+    model.acceptReading(.fix(good), now: goodTime)
+    #expect(model.startStatus == .finding)
+
+    let retryTime = goodTime.addingTimeInterval(1)
+    model.acceptReading(.fix(LocationFix(point: demoStart, accuracyM: 20, sampledAt: retryTime)), now: retryTime)
+    #expect(model.startStatus == .chosen)
+    #expect(model.inputs.start?.name == "Current location")
+}
+
+@Test func nav3LiveReadingWorkflowEndsBackgroundDeliveryOnArrivalAndRestoresItOnUndo() async throws {
+    let model = try TripModel(launch: LaunchOptions(arguments: []))
+    let now = Date.now
+    model.useCurrentLocation(now: now)
+    model.acceptReading(.fix(LocationFix(point: demoStart, accuracyM: 5, sampledAt: now)), now: now)
+    let building = try #require(model.searchResults(for: "dow", mode: .destination).first {
+        if case .building(let building) = $0 { building.buildingID == "DOW" } else { false }
+    })
+    model.pickDestination(building)
+    await model.plan()
+    #expect(!model.needsBackgroundLocation)
+    model.go()
+    #expect(model.needsBackgroundLocation)
+    let destination = try #require(model.session?.destinationPoint)
+
+    for second in 1...6 {
+        let time = now.addingTimeInterval(Double(second))
+        model.acceptReading(.fix(LocationFix(point: destination, accuracyM: 5, sampledAt: time)), now: time)
+    }
+    #expect(model.session?.events.last?.trigger == .arrivalRule)
+    #expect(!model.needsBackgroundLocation)
+    model.undoArrival()
+    #expect(model.needsBackgroundLocation)
+    model.endTrip()
+    #expect(!model.needsBackgroundLocation)
+}
+
+@Test func nav3UnusableReadingClearsGPSWithoutChangingASelectedStart() throws {
+    let model = try TripModel(launch: LaunchOptions(arguments: []))
+    let now = Date.now
+    model.acceptReading(.fix(LocationFix(point: demoStart, accuracyM: 5, sampledAt: now)), now: now)
+    model.useCurrentLocation(now: now)
+    let selected = try #require(model.inputs.start)
+
+    let unusableAt = now.addingTimeInterval(1)
+    model.acceptReading(.unusable, now: unusableAt)
+    #expect(model.latestFix == nil)
+    #expect(model.inputs.start == selected)
+
+    model.chooseStartAgain()
+    model.useCurrentLocation(now: unusableAt)
+    #expect(model.startStatus == .chooseRoom(nil))
+    #expect(model.inputs.start == nil)
+}
+
+@Test func nav3ManualRecoveryStopsUsingGPSAfterAnUnusableReading() async throws {
+    let model = try TripModel(launch: LaunchOptions(arguments: []))
+    let now = Date.now
+    model.acceptReading(.fix(LocationFix(point: demoStart, accuracyM: 5, sampledAt: now)), now: now)
+    model.useCurrentLocation(now: now)
+    let room = try #require(model.searchResults(for: "dow 21", mode: .destination).first {
+        if case .room(let room) = $0 { room.number == "2114" } else { false }
+    })
+    model.pickDestination(room)
+    await model.plan()
+    model.go()
+
+    let route = try #require(model.session?.activeRoute)
+    let point = try #require(route.simulatedWalk().dropFirst(12).first?.point)
+    let sampledAt = Date.now
+    model.acceptReading(.fix(LocationFix(point: point, accuracyM: 5, sampledAt: sampledAt)), now: sampledAt)
+    let active = try #require(model.session)
+    #expect(model.isOutdoors)
+    let fallback = active.currentStepOrigin
+    guard case .resolved(let gpsOrigin) = model.resolver.resolve(reroutePoint: point, constraints: active.constraints) else {
+        Issue.record("Expected the cached outdoor fix to be usable before the unusable reading")
+        return
+    }
+    #expect(gpsOrigin.endpoint != fallback.endpoint)
+
+    model.acceptReading(.unusable, now: sampledAt)
+    #expect(!model.rerouteFromHere())
+    #expect(model.message?.text == "Waiting for GPS. Try again in a moment.")
+    #expect(model.session?.events == active.events)
+
+    // Find a report that can produce a replacement from the fallback origin so its origin can be checked.
+    let blocked = try #require(route.instructions.first { step in
+        let edges = route.edgeIDs(of: step)
+        guard !edges.isEmpty else { return false }
+        var preview = active
+        if case .switched = try? preview.reportUnavailable(.edges(edges), origin: fallback, now: sampledAt, search: model.search) {
+            return true
+        }
+        return false
+    })
+    model.reportBlocked(blocked)
+    #expect(model.session?.activeRoute.routeID != route.routeID)
+    #expect(model.session?.activeRoute.origin == fallback.endpoint)
 }

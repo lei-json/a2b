@@ -13,6 +13,8 @@ public struct LocationFix: Sendable, Hashable, Codable {
         self.sampledAt = sampledAt
     }
 
+    public static let maximumAge: TimeInterval = 10
+
     /// NAV-3's limit for trusting a fix.
     public var isAccurate: Bool { accuracyM.isFinite && (0...20).contains(accuracyM) }
 }
@@ -27,7 +29,7 @@ public enum LocationReading: Sendable, Hashable {
 /// Where fixes come from. Both are plain streams, so filming can swap a noisy campus GPS for a saved walk without the
 /// session or the UI knowing. The app must declare `NSLocationWhenInUseUsageDescription`.
 extension AsyncStream<LocationReading> {
-    /// A coordinate outside the map's zone has no map point and is dropped.
+    /// Invalid coordinates are reported so a GPS start or deviation countdown can stop.
     public static func live() -> Self {
         AsyncStream { continuation in
             let task = Task {
@@ -43,9 +45,12 @@ extension AsyncStream<LocationReading> {
                             continuation.yield(.unusable)
                             continue
                         }
-                        guard let location = update.location,
-                              let point = MapPoint.location(latitude: location.coordinate.latitude,
-                                                            longitude: location.coordinate.longitude) else { continue }
+                        guard let location = update.location else { continue }
+                        guard let point = MapPoint.location(latitude: location.coordinate.latitude,
+                                                            longitude: location.coordinate.longitude) else {
+                            continuation.yield(.unusable)
+                            continue
+                        }
                         continuation.yield(.fix(LocationFix(point: point, accuracyM: location.horizontalAccuracy,
                                                             sampledAt: location.timestamp)))
                     }

@@ -150,6 +150,10 @@ public struct NavigationSession: Sendable {
     public private(set) var arrivalResult: ArrivalResult?
     private var arrivalStartedAt: TimeInterval?
     private var lastGPSAt: TimeInterval?
+    private var deviationStartedAt: Date?
+    private var lastOutdoorSampleAt: Date?
+    // Bad fixes can break the countdown, but only a confirmed return can rearm an attempted reroute.
+    private var attemptedDeviationReroute = false
     /// After an undone arrival, someone still standing at the point isn't arriving again until they've left it.
     private var arrivalAwaitsDeparture = false
     public private(set) var state: State = .planned
@@ -403,11 +407,18 @@ public struct NavigationSession: Sendable {
     /// is visible rather than silently stuck.
     public mutating func rerouteOffRoute(origin: ResolvedEndpoint?, now: Date,
                                          search: RouteSearch) throws -> RerouteResult {
-        guard state == .deviated else { throw SessionError.invalidOperation }
+        try rerouteOffRoute(origin: origin, now: now, search: search, originLocation: nil)
+    }
+
+    private mutating func rerouteOffRoute(origin: ResolvedEndpoint?, now: Date, search: RouteSearch,
+                                          originLocation: RouteSearch.Location?) throws -> RerouteResult {
+        // A confirmed GPS deviation can happen before the first fix close enough to start tracking.
+        guard state == .deviated || (state == .started && originLocation != nil) else { throw SessionError.invalidOperation }
         guard origin?.type ?? .outdoorPoint == .outdoorPoint else { throw SessionError.notAnOutdoorOrigin }
         guard !isGated(at: now, hasOrigin: origin != nil) else { return .suppressed }
         guard let origin else { return holdForNoKnownOrigin(now) }
-        return try reroute(from: origin.endpoint, reason: .offRoute, constraints, now, search)
+        return try reroute(from: origin.endpoint, reason: .offRoute, constraints, now, search,
+                           originLocation: originLocation)
     }
 
     /// Automatic retry of a route known to be blocked, so a position that becomes known later is used at once.
@@ -485,6 +496,7 @@ public struct NavigationSession: Sendable {
     public mutating func pause() throws {
         guard isGuiding else { throw SessionError.invalidOperation }
         resetArrivalCountdown()
+        deviationStartedAt = nil
         pausedState = state
         try move(to: .paused, trigger: .appSuspended)
     }
@@ -501,17 +513,86 @@ public struct NavigationSession: Sendable {
         try acceptArrival(trigger: trigger)
     }
 
-    /// NAV-3's single entry for live positions: starts tracking on a good enough fix, moves outdoor steps along, and feeds
-    /// NAV-6. Bad fixes change nothing, because noise is expected here rather than a caller's mistake. Door switching and
-    /// off-route detection stay manual in the demo, so a position never ends a leg.
+    /// Starts tracking, moves outdoor steps forward, and passes the original reading to NAV-6.
     public mutating func receive(_ fix: LocationFix, receivedAt: Date) throws {
-        guard isGuiding, case .outdoor(positioningEnabled: true) = leg else { return }
-        let current = currentRouteLeg
-        let nearest = current.mode == .outdoor ? activeRoute.nearestEdge(to: fix.point, in: current.edgeOccurrences) : nil
-        if state == .started, fix.isAccurate, let nearest, nearest.distanceM <= 30 { try move(to: .tracking, trigger: .gpsAccurate) }
-        if state == .tracking, fix.isAccurate, let nearest, nearest.distanceM <= 30 { advanceOutdoorStep(to: fix.point) }
+        _ = try receiveOutdoorFix(fix, receivedAt: receivedAt)
+    }
+
+    private mutating func receiveOutdoorFix(_ fix: LocationFix, receivedAt: Date) throws -> Bool {
+        guard isGuiding, case .outdoor(positioningEnabled: true) = leg else { return false }
+
+        // Steps only move forward, so an old sample must never move the user past an instruction.
+        let isCurrent = (0...LocationFix.maximumAge).contains(receivedAt.timeIntervalSince(fix.sampledAt))
+            && (lastOutdoorSampleAt.map { fix.sampledAt > $0 } ?? true)
+            && fix.point.x.isFinite && fix.point.y.isFinite && fix.accuracyM.isFinite && fix.accuracyM >= 0
+        if isCurrent {
+            lastOutdoorSampleAt = fix.sampledAt
+            let current = currentRouteLeg
+            if current.mode == .outdoor, fix.isAccurate,
+               let nearest = activeRoute.nearestEdge(to: fix.point, in: current.edgeOccurrences), nearest.distanceM <= 30 {
+                if state == .started { try move(to: .tracking, trigger: .gpsAccurate) }
+                if state == .tracking { advanceOutdoorStep(to: fix.point) }
+            }
+        }
+
+        // NAV-6 uses the original sample and its own rules, including when to reset its countdown.
         try arrivalGPS(point: fix.point, accuracyM: fix.accuracyM, sampledAt: fix.sampledAt.timeIntervalSinceReferenceDate,
                        receivedAt: receivedAt.timeIntervalSinceReferenceDate)
+        return isCurrent
+    }
+
+    /// Live guidance checks arrival first, then measures deviation using the snapped point on the outdoor network.
+    public mutating func receive(_ fix: LocationFix?, receivedAt: Date,
+                                 resolver: EndpointResolver) throws -> RerouteResult? {
+        guard isGuiding, case .outdoor(positioningEnabled: true) = leg else { return nil }
+        guard let fix, receivedAt.timeIntervalSince(fix.sampledAt) <= LocationFix.maximumAge else {
+            deviationStartedAt = nil
+            return nil
+        }
+        let previousSample = lastOutdoorSampleAt
+        guard try receiveOutdoorFix(fix, receivedAt: receivedAt), isGuiding, currentRouteLeg.mode == .outdoor else {
+            deviationStartedAt = nil
+            return nil
+        }
+
+        let search = resolver.search
+        guard let location = resolver.outdoorSnap(for: fix.point, constraints: constraints),
+              let point = search.point(at: location),
+              let nearest = activeRoute.nearestEdge(to: point, in: currentRouteLeg.edgeOccurrences) else {
+            deviationStartedAt = nil
+            return nil
+        }
+
+        // A weak fix with a large error radius is not enough to confirm recovery after a reroute.
+        if fix.isAccurate, nearest.distanceM <= 15 {
+            attemptedDeviationReroute = false
+            try reportBackOnRoute(now: receivedAt)
+        }
+        guard !attemptedDeviationReroute else { return nil }
+        guard nearest.distanceM > max(15, fix.accuracyM) else {
+            deviationStartedAt = nil
+            return nil
+        }
+
+        // A gap leaves no evidence of continuous deviation. This fix can start a fresh ten seconds.
+        let startedAt: Date
+        if let began = deviationStartedAt, let previousSample, fix.sampledAt.timeIntervalSince(previousSample) <= 5 {
+            startedAt = began
+        } else {
+            startedAt = fix.sampledAt
+            deviationStartedAt = startedAt
+        }
+        guard fix.sampledAt.timeIntervalSince(startedAt) >= 10 else { return nil }
+
+        if state == .tracking { try reportOffRoute(now: receivedAt) }
+        guard state == .deviated || state == .started else { return nil }
+        let origin = ResolvedEndpoint(type: .outdoorPoint, endpoint: Endpoint(x: point.x, y: point.y), room: nil)
+        let result = try rerouteOffRoute(origin: origin, now: receivedAt, search: search, originLocation: location)
+        // A hold or rate limit can suppress a request before search; wait for another qualifying fix.
+        guard result != .suppressed else { return nil }
+        attemptedDeviationReroute = true
+        deviationStartedAt = nil
+        return result
     }
 
     /// Takes the earliest step close to as near as any: a route can double back alongside itself, and a jump ahead onto a
@@ -667,15 +748,17 @@ public struct NavigationSession: Sendable {
     /// walked length, while NAV-6 requires more and says the trip must never end before that. A reroute also can't skip
     /// the check that a GPS fix is good enough, so only a same-kind positioned leg already being tracked stays tracked.
     private mutating func reroute(from origin: Endpoint, reason: Route.RerouteReason, _ requested: Constraints,
-                                  _ now: Date, _ search: RouteSearch) throws -> RerouteResult {
+                                  _ now: Date, _ search: RouteSearch,
+                                  originLocation: RouteSearch.Location? = nil) throws -> RerouteResult {
         let prior = state
         try move(to: .rerouting, trigger: .rerouteRequested)
         lastRerouteAt = now
         let kept: State = prior == .started ? .started : .tracking
         let failure: RerouteFailure
-        let target = search.reroutingEntrance(routingDestination, from: origin, constraints: requested)
+        let target = search.reroutingEntrance(routingDestination, from: origin, constraints: requested,
+                                               originLocation: originLocation)
         switch search.reroute(from: origin, to: target, constraints: requested,
-                              pickedLabels: pickedLabels, spanTravel: spanTravel) {
+                              pickedLabels: pickedLabels, spanTravel: spanTravel, originLocation: originLocation) {
         case .path(let path):
             let route = search.makeRoute(path, tripID: id, role: .reroute, origin: origin, destination: destination.room,
                                          supersedes: activeRoute.routeID, reason: reason, usesExcludedEdges: search.uses(path, requested), now: now)
@@ -727,6 +810,11 @@ public struct NavigationSession: Sendable {
         guard allowed else { throw SessionError.invalidTransition(state, next) }
         let previous = state
         state = next
+        if trigger == .legEnded || next == .arrived || next == .ended {
+            deviationStartedAt = nil
+            lastOutdoorSampleAt = nil
+            attemptedDeviationReroute = false
+        }
         events.append(Event(from: previous, to: next, trigger: trigger))
     }
 }

@@ -66,6 +66,7 @@ public enum SearchSuggestion: Sendable, Hashable {
 public struct EndpointResolver: Sendable {
     let graph: MapGraph
     let search: RouteSearch
+    private let buildingOutlines: [(id: String, ring: [MapPoint]?)]
     let rooms: [String: Room]
     let aliases: [String: [String]]
     let names: [String: [String]]
@@ -77,6 +78,7 @@ public struct EndpointResolver: Sendable {
     public init(graph: MapGraph, search: RouteSearch) {
         self.graph = graph
         self.search = search
+        buildingOutlines = graph.directory.buildings.map { ($0.buildingID, outline($0.footprint)) }
         rooms = Dictionary(uniqueKeysWithValues: graph.directory.rooms.map { ($0.roomID, $0) })
         aliases = Dictionary(grouping: graph.directory.aliases, by: \.key).mapValues { $0.map(\.roomID) }
         names = Dictionary(grouping: graph.directory.names, by: \.key).mapValues { $0.map(\.buildingID) }
@@ -242,15 +244,16 @@ public struct EndpointResolver: Sendable {
 
     /// NAV-3: only a fix of 20 m or better can start a trip.
     public func resolve(fix: LocationFix, constraints: Constraints = Constraints()) -> EndpointResolution {
-        fix.isAccurate ? resolve(point: fix.point, constraints: constraints) : .unresolved(.inaccurateFix)
+        guard fix.isAccurate else { return .unresolved(.inaccurateFix) }
+        return resolve(fix.point, constraints, inBuilding: insideOrOnOutline)
     }
 
     public func resolve(point: MapPoint, constraints: Constraints = Constraints()) -> EndpointResolution {
-        resolve(point, constraints, inBuilding: nearOutline)
+        resolve(point, constraints) { nearOutline($0, $1) }
     }
 
-    /// A trip's start rejects anything within 10 m of a building, which is wrong for someone walking past one: about
-    /// 15% of points along today's outdoor edges would fail. Only a fix inside a footprint needs a picked room here.
+    /// The general point resolver rejects anything within 10 m of a building, which is wrong for someone walking past
+    /// one: about 15% of points along today's outdoor edges would fail. Only a fix inside a footprint needs a picked room here.
     public func resolve(reroutePoint point: MapPoint, constraints: Constraints = Constraints()) -> EndpointResolution {
         resolve(point, constraints, inBuilding: insideOutline)
     }
@@ -259,8 +262,7 @@ public struct EndpointResolver: Sendable {
                          inBuilding: (MapPoint, [MapPoint]) -> Bool) -> EndpointResolution {
         guard graph.crs == "EPSG:32617" else { return .unresolved(.unsupportedCRS) }
         guard point.x.isFinite, point.y.isFinite else { return .unresolved(.invalidCoordinates) }
-        let rings = graph.directory.buildings.map { ($0.buildingID, outline($0.footprint)) }
-        let nearby = rings.compactMap { id, ring in ring.flatMap { inBuilding(point, $0) ? id : nil } }.sorted()
+        let nearby = buildingOutlines.compactMap { id, ring in ring.flatMap { inBuilding(point, $0) ? id : nil } }.sorted()
         if !nearby.isEmpty {
             let selectable = nearby.filter { buildingID in
                 graph.directory.rooms.contains { room in
@@ -271,12 +273,35 @@ public struct EndpointResolver: Sendable {
             }
             return selectable.isEmpty ? .unresolved(.noSelectableRooms) : .selectRoom(buildingIDs: selectable)
         }
-        guard !rings.isEmpty, rings.allSatisfy({ $0.1 != nil }) else { return .unresolved(.outlinesUnavailable) }
+        guard hasBuildingOutlines else { return .unresolved(.outlinesUnavailable) }
         let endpoint = Endpoint(x: point.x, y: point.y, maxSnapDistanceM: 20)
+        guard locateOutdoor(endpoint, constraints) != nil else { return .unresolved(.noOutdoorPathNearby) }
+        return .resolved(ResolvedEndpoint(type: .outdoorPoint, endpoint: endpoint, room: nil))
+    }
+
+    private var hasBuildingOutlines: Bool {
+        !buildingOutlines.isEmpty && buildingOutlines.allSatisfy { $0.ring != nil }
+    }
+
+    /// Judge the original GPS point before snapping, so indoor GPS drift cannot look like outdoor travel.
+    func outdoorSnap(for point: MapPoint, constraints: Constraints) -> RouteSearch.Location? {
+        guard point.x.isFinite, point.y.isFinite, graph.crs == "EPSG:32617", hasBuildingOutlines,
+              !buildingOutlines.contains(where: { outline in
+                  outline.ring.map { insideOrOnOutline(point, $0) } ?? false
+              }) else { return nil }
+        let endpoint = Endpoint(x: point.x, y: point.y, maxSnapDistanceM: 20)
+        return locateOutdoor(endpoint, constraints)
+    }
+
+    private func insideOrOnOutline(_ point: MapPoint, _ ring: [MapPoint]) -> Bool {
+        // Allow for rounding in the boundary calculation without adding a GPS start buffer.
+        nearOutline(point, ring, distanceM: 1e-8)
+    }
+
+    private func locateOutdoor(_ endpoint: Endpoint, _ constraints: Constraints) -> RouteSearch.Location? {
         let filter = Filter(stepFree: constraints.stepFree, minWidthM: constraints.minWidthM,
                             blocked: search.exclusionMask(constraints))
-        guard search.locate(endpoint, starts: true, filter) != nil else { return .unresolved(.noOutdoorPathNearby) }
-        return .resolved(ResolvedEndpoint(type: .outdoorPoint, endpoint: endpoint, room: nil))
+        return search.locate(endpoint, starts: true, filter)
     }
 
     // Port of validate.py's ROOM_NUMBER; a parity test prevents the converter and resolver rules drifting.

@@ -1,3 +1,4 @@
+import CoreLocation
 import MapStore
 import RouteFinder
 import SwiftUI
@@ -27,6 +28,7 @@ struct A2BApp: App {
 struct RootView: View {
     let model: TripModel
     let scene: MapScene
+    @State private var backgroundLocation: CLBackgroundActivitySession?
     @State private var search: SearchMode?
     @State private var panelHeight: CGFloat = 0
     @State private var bannerHeight: CGFloat = 0
@@ -47,9 +49,18 @@ struct RootView: View {
                 SearchSheet(model: model, mode: mode)
             }
             .task { model.beginLocating() }
+            .onChange(of: model.needsBackgroundLocation, initial: true) { _, needsLocation in
+                // Keep the existing stream eligible for lock-screen updates only during outdoor guidance.
+                if needsLocation {
+                    backgroundLocation = CLBackgroundActivitySession()
+                } else {
+                    backgroundLocation?.invalidate()
+                    backgroundLocation = nil
+                }
+            }
             .onChange(of: framingKey) { manualCamera = nil }
             .onChange(of: model.screen) { _, screen in
-                // The outdoor part has no taps, and a locked phone would stop GPS.
+                // Keep directions visible while the user walks without tapping.
                 UIApplication.shared.isIdleTimerDisabled = screen == .navigate || screen == .arrival
             }
     }
