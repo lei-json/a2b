@@ -11,8 +11,6 @@ struct MapScene {
     }
 
     let floorplans: [Floorplan]
-    /// Every floor's level, including floors with no image, so a step on one still picks its level.
-    let levels: [String: Double]
     /// OSM outlines around the mapped buildings, drawn for reference only.
     let buildings: [(label: String?, rings: [[MapPoint]])]
     /// `outdoor` and `entrance_link` edges; without the links, the paths wouldn't connect to the doors.
@@ -23,7 +21,6 @@ struct MapScene {
     let bounds: [MapPoint]
 
     init(graph: MapGraph) {
-        levels = Dictionary(uniqueKeysWithValues: graph.floors.map { ($0.floorID, $0.level) })
         floorplans = graph.floors.compactMap { floor in
             guard let url = floor.floorplanURL, let image = UIImage(contentsOfFile: url.path(percentEncoded: false)) else { return nil }
             return Floorplan(image: Image(uiImage: image.preparingForDisplay() ?? image), floor: floor)
@@ -121,13 +118,14 @@ struct MapCanvas: View, Animatable {
             }
             context.fill(outlines, with: .color(.mapBuilding))
             context.stroke(outlines, with: .color(.mapBuildingEdge), lineWidth: 1)
-            // Stacked floors share one footprint, so only one level can show (4.2.1). Outdoors it is the level about to be
-            // entered; before Go, and outdoors after the last indoor step, the destination's; with no route, the level of
-            // the Dow–GG Brown doorway.
+            // During guidance, show only the current step's floor. Outdoors has no floor, so no floorplan is shown.
             let steps = route?.instructions ?? []
-            let ahead = stepIndex.flatMap { steps.indices.contains($0) ? steps[$0...].lazy.compactMap(\.floorID).first : nil }
-            let level = (ahead ?? steps.last { $0.floorID != nil }?.floorID).flatMap { scene.levels[$0] } ?? 2
-            for plan in scene.floorplans where plan.floor.level == level {
+            let floorID = if let stepIndex {
+                steps.indices.contains(stepIndex) ? steps[stepIndex].floorID : nil
+            } else {
+                steps.last { $0.floorID != nil }?.floorID
+            }
+            for plan in scene.floorplans where plan.floor.floorID == floorID {
                 let corner = project(MapPoint(x: plan.floor.imageLeft, y: plan.floor.imageTop))
                 let far = project(MapPoint(x: plan.floor.imageRight, y: plan.floor.imageBottom))
                 context.draw(plan.image, in: CGRect(x: corner.x, y: corner.y, width: far.x - corner.x, height: far.y - corner.y))

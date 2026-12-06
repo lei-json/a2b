@@ -19,6 +19,12 @@ public struct ResolvedEndpoint: Sendable, Hashable {
     }
 }
 
+public struct NearbyEntrance: Sendable, Hashable {
+    public let entranceID: String
+    public let label: String
+    public let distanceM: Double
+}
+
 public enum UnresolvedReason: String, Sendable, Hashable {
     case startingPointRequired = "starting_point_required"
     case noReachableEntrance = "no_reachable_marked_entrance"
@@ -190,6 +196,28 @@ public struct EndpointResolver: Sendable {
             return (building, entranceID, "\(displayNames[building] ?? building) entrance\(near.map { " near room \($0.number)" } ?? "")",
                     ResolvedEndpoint(type: .outdoorPoint, endpoint: Endpoint(node: node.nodeID), room: nil))
         }
+    }
+
+    /// Used only at a route's selected doorway; nearby doors never advance guidance by themselves.
+    public func nearbyEntrance(to point: MapPoint, in buildingID: String, excluding entranceID: String?,
+                               within distanceM: Double) -> NearbyEntrance? {
+        entrances { $0 == buildingID }.compactMap { entrance in
+            guard entrance.entranceID != entranceID,
+                  case .nodes(let starts, _) = entrance.endpoint.place,
+                  let node = starts.first.flatMap({ nodes[$0] }) else { return nil }
+            let distance = hypot(point.x - node.x, point.y - node.y)
+            return distance <= distanceM
+                ? NearbyEntrance(entranceID: entrance.entranceID, label: entrance.label, distanceM: distance) : nil
+        }.min { $0.distanceM < $1.distanceM }
+    }
+
+    public func isInsideBuilding(_ point: MapPoint, buildingID: String) -> Bool {
+        buildingOutlines.first { $0.id == buildingID }?.ring.map { insideOrOnOutline(point, $0) } ?? false
+    }
+
+    /// Requiring distance from the outline gives outdoor confirmation a buffer against GPS jitter at the wall.
+    public func isOutsideBuilding(_ point: MapPoint, buildingID: String, marginM: Double) -> Bool {
+        buildingOutlines.first { $0.id == buildingID }?.ring.map { !nearOutline(point, $0, distanceM: marginM) } ?? false
     }
 
     public func resolve(roomID: String, from origin: Endpoint? = nil,

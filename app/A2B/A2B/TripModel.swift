@@ -59,8 +59,8 @@ struct TripInputs: Equatable {
 }
 
 struct TripMessage: Equatable {
-    enum Action {
-        case chooseLocation, arrive
+    enum Action: Equatable {
+        case chooseLocation, chooseDoor, arrive
     }
 
     let text: String
@@ -161,6 +161,14 @@ final class TripModel {
         let current = session.currentRouteLeg
         return session.activeRoute.legs.contains {
             $0.mode == .indoor && !$0.instructions.isEmpty && $0.instructions.lowerBound >= current.instructions.upperBound
+        }
+    }
+
+    var hasLaterOutdoorLeg: Bool {
+        guard let session else { return false }
+        let current = session.currentRouteLeg
+        return session.activeRoute.legs.contains {
+            $0.mode == .outdoor && !$0.instructions.isEmpty && $0.instructions.lowerBound >= current.instructions.upperBound
         }
     }
 
@@ -365,6 +373,10 @@ final class TripModel {
         perform { try $0.advanceLeg(to: .indoor) }
     }
 
+    func goOutside() {
+        perform { try $0.advanceLeg(to: .outdoor) }
+    }
+
     func arrive() {
         perform { try $0.arrive(by: .userArrived) }
     }
@@ -423,7 +435,8 @@ final class TripModel {
         guard var current = session, [.started, .tracking, .deviated].contains(current.state) else { return }
         let stepIsOutdoor = current.currentRouteLeg.mode == .outdoor
         let legIsOutdoor = if case .outdoor = current.leg { true } else { false }
-        guard stepIsOutdoor != legIsOutdoor, (try? current.advanceLeg(to: stepIsOutdoor ? .outdoor : .indoor)) != nil else { return }
+        guard stepIsOutdoor != legIsOutdoor,
+              (try? current.followRouteLeg(to: stepIsOutdoor ? .outdoor : .indoor)) != nil else { return }
         session = current
     }
 
@@ -562,15 +575,35 @@ final class TripModel {
 
     // Update a copy of the trip and save it so the screen can show the new step or route.
     private func updateOutdoorGuidance(from fix: LocationFix?, now: Date) {
-        guard var current = session, current.positioningRuns else { return }
+        guard var current = session, [.started, .tracking, .deviated].contains(current.state) else { return }
         do {
             let result = try current.receive(fix, receivedAt: now, resolver: resolver)
             session = current
             keepLegInStep()
             if let result { presentReroute(result) }
+            if let fix, let session, isOutdoors { suggestDifferentDoor(near: fix, session: session) }
         } catch {
             message = TripMessage(text: Self.failedCall)
         }
+    }
+
+    private func suggestDifferentDoor(near fix: LocationFix, session: NavigationSession) {
+        guard message == nil, fix.isAccurate, session.currentRouteLeg.mode == .outdoor,
+              let buildingID = session.destination.room?.buildingID ?? session.destination.endpoint.building,
+              let selected = selectedEntranceID(in: session),
+              resolver.nearbyEntrance(to: fix.point, in: buildingID, excluding: selected, within: 12) != nil else { return }
+        message = TripMessage(text: "Did you go in a different door?", action: .chooseDoor)
+    }
+
+    private func selectedEntranceID(in session: NavigationSession) -> String? {
+        let current = session.currentRouteLeg
+        guard let indoor = session.activeRoute.legs.first(where: {
+            $0.mode == .indoor && !$0.instructions.isEmpty && $0.instructions.lowerBound >= current.instructions.upperBound
+        }) else { return nil }
+        return indoor.edgeOccurrences.lazy.compactMap { occurrence in
+            let half = session.activeRoute.path.halfEdges[occurrence]
+            return edgesByID[half.edgeID].flatMap { $0.transitionType == .entrance ? $0.refID : nil }
+        }.first
     }
 
     // Save a usable GPS start for planning. Otherwise, offer room selection.

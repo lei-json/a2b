@@ -44,6 +44,7 @@ public struct NavigationSession: Sendable {
         case plan, selectOption, go, gpsAccurate, indoorPositionConfident
         case stepAdvanced, legEnded, offRouteConfirmed, backOnRoute, rerouteRequested
         case rerouteSucceeded, rerouteFailed, rerouteDestinationReached, unavailableReported, constraintRelaxed
+        case entranceReached, exitReached, userInside, userOutside
         case appSuspended, resumed, arrivalRule, userArrived, arrivalUndone, arrivalScreenDismissed, cancelled
     }
 
@@ -152,6 +153,11 @@ public struct NavigationSession: Sendable {
     private var lastGPSAt: TimeInterval?
     private var deviationStartedAt: Date?
     private var lastOutdoorSampleAt: Date?
+    private var doorStopStartedAt: Date?
+    private var doorStopSampleAt: Date?
+    private var doorStopPoint: MapPoint?
+    private var outsideStartedAt: Date?
+    private var outsideSampleAt: Date?
     // Bad fixes can break the countdown, but only a confirmed return can rearm an attempted reroute.
     private var attemptedDeviationReroute = false
     /// After an undone arrival, someone still standing at the point isn't arriving again until they've left it.
@@ -367,6 +373,15 @@ public struct NavigationSession: Sendable {
     /// Jumps to the first step of the next leg of that kind, and stays put when none is ahead: "I'm inside" can be said
     /// where the route doesn't expect it. A new leg shouldn't inherit the old one's hold or failure.
     public mutating func advanceLeg(to next: LegKind) throws {
+        try advanceLeg(to: next, trigger: next == .indoor ? .userInside : .userOutside)
+    }
+
+    /// Keeps the guidance mode aligned with a route step after a tap or a route-progress update.
+    public mutating func followRouteLeg(to next: LegKind) throws {
+        try advanceLeg(to: next, trigger: .legEnded)
+    }
+
+    private mutating func advanceLeg(to next: LegKind, trigger: Trigger) throws {
         guard isGuiding else { throw SessionError.invalidOperation }
         leg = Self.leg(outdoor: next == .outdoor, positioning)
         let mode: RouteLeg.Mode = next == .outdoor ? .outdoor : .indoor
@@ -377,7 +392,8 @@ public struct NavigationSession: Sendable {
             stepIndex = target.instructions.lowerBound
         }
         clearHold()
-        try move(to: .started, trigger: .legEnded)
+        resetLegEvidence()
+        try move(to: .started, trigger: trigger)
     }
 
     /// Doesn't enter `deviated` during a hold, so the user isn't prompted again until it ends. Level-based: NAV-3 calls
@@ -547,16 +563,25 @@ public struct NavigationSession: Sendable {
     // Time a deviation only when the snapped point is farther away than both 15 metres and the estimated GPS error.
     public mutating func receive(_ fix: LocationFix?, receivedAt: Date,
                                  resolver: EndpointResolver) throws -> RerouteResult? {
-        guard isGuiding, case .outdoor(positioningEnabled: true) = leg else { return nil }
-        guard let fix, receivedAt.timeIntervalSince(fix.sampledAt) <= LocationFix.maximumAge else {
+        guard isGuiding else { return nil }
+        guard let fix, (0...LocationFix.maximumAge).contains(receivedAt.timeIntervalSince(fix.sampledAt)) else {
             deviationStartedAt = nil
+            resetLegEvidence()
             return nil
         }
+        if currentRouteLeg.mode == .indoor {
+            try updateIndoorExit(fix, resolver: resolver)
+            return nil
+        }
+        guard case .outdoor(positioningEnabled: true) = leg else { return nil }
         let previousSample = lastOutdoorSampleAt
         guard try receiveOutdoorFix(fix, receivedAt: receivedAt), isGuiding, currentRouteLeg.mode == .outdoor else {
             deviationStartedAt = nil
             return nil
         }
+
+        try updateIndoorEntry(fix, resolver: resolver)
+        guard currentRouteLeg.mode == .outdoor else { return nil }
 
         let search = resolver.search
         guard let location = resolver.outdoorSnap(for: fix.point, constraints: constraints),
@@ -597,6 +622,105 @@ public struct NavigationSession: Sendable {
         attemptedDeviationReroute = true
         deviationStartedAt = nil
         return result
+    }
+
+    private mutating func updateIndoorEntry(_ fix: LocationFix, resolver: EndpointResolver) throws {
+        guard let indoor = immediateLeg(after: currentRouteLeg, mode: .indoor),
+              let outdoorEdge = currentRouteLeg.edgeOccurrences.last,
+              let doorPoint = activeRoute.geometry[outdoorEdge].points.last,
+              let buildingID = destination.room?.buildingID ?? destination.endpoint.building else {
+            resetDoorEvidence()
+            return
+        }
+        let distance = hypot(fix.point.x - doorPoint.x, fix.point.y - doorPoint.y)
+        guard distance <= 18 else { resetDoorEvidence(); return }
+        if let selectedEntrance = entranceID(in: indoor, resolver: resolver),
+           let otherEntrance = resolver.nearbyEntrance(to: fix.point, in: buildingID,
+                                                      excluding: selectedEntrance, within: 18),
+           otherEntrance.distanceM < distance { return }
+
+        let stopped = stoppedNearDoor(fix)
+        let lowAccuracyAtDoor = fix.accuracyM.isFinite && fix.accuracyM > 20 && fix.accuracyM <= 100
+        let insideTarget = resolver.isInsideBuilding(fix.point, buildingID: buildingID)
+        let progressedToDoor = fix.isAccurate && distance <= 8
+        guard insideTarget || lowAccuracyAtDoor || stopped || progressedToDoor else { return }
+        guard indoor.instructions.lowerBound >= currentRouteLeg.instructions.upperBound else { return }
+        try advanceLeg(to: .indoor, trigger: .entranceReached)
+    }
+
+    private mutating func updateIndoorExit(_ fix: LocationFix, resolver: EndpointResolver) throws {
+        guard fix.isAccurate, let outdoor = immediateLeg(after: currentRouteLeg, mode: .outdoor),
+              let exitPoint = activeRoute.geometry[outdoor.edgeOccurrences.lowerBound].points.first,
+              let floorID = currentRouteLeg.floorID,
+              let buildingID = resolver.graph.floors.first(where: { $0.floorID == floorID })?.buildingID,
+              stepIndex == currentRouteLeg.instructions.upperBound - 1 else {
+            outsideStartedAt = nil
+            outsideSampleAt = nil
+            return
+        }
+
+        let nearRouteExit = hypot(fix.point.x - exitPoint.x, fix.point.y - exitPoint.y) <= 15
+        let outsideBuilding = resolver.isOutsideBuilding(fix.point, buildingID: buildingID, marginM: 2)
+        if nearRouteExit && outsideBuilding {
+            try advanceLeg(to: .outdoor, trigger: .exitReached)
+            return
+        }
+
+        guard resolver.isOutsideBuilding(fix.point, buildingID: buildingID, marginM: 10) else {
+            outsideStartedAt = nil
+            outsideSampleAt = nil
+            return
+        }
+        if let outsideSampleAt,
+           (fix.sampledAt.timeIntervalSince(outsideSampleAt) > 3 || fix.sampledAt <= outsideSampleAt) {
+            outsideStartedAt = nil
+        }
+        if outsideStartedAt == nil { outsideStartedAt = fix.sampledAt }
+        outsideSampleAt = fix.sampledAt
+        if let outsideStartedAt, fix.sampledAt.timeIntervalSince(outsideStartedAt) >= 10 {
+            try advanceLeg(to: .outdoor, trigger: .exitReached)
+        }
+    }
+
+    private func immediateLeg(after current: RouteLeg, mode: RouteLeg.Mode) -> RouteLeg? {
+        guard let index = activeRoute.legs.firstIndex(of: current),
+              let next = activeRoute.legs.dropFirst(index + 1).first(where: { !$0.instructions.isEmpty }) else { return nil }
+        return next.mode == mode && !next.instructions.isEmpty ? next : nil
+    }
+
+    private func entranceID(in leg: RouteLeg, resolver: EndpointResolver) -> String? {
+        leg.edgeOccurrences.lazy.compactMap { occurrence in
+            let half = activeRoute.path.halfEdges[occurrence]
+            guard let position = resolver.search.index.edgeOf[half.edgeID],
+                  resolver.search.index.edges[position].transitionType == .entrance else { return nil }
+            return resolver.search.index.refOf[position]
+        }.first
+    }
+
+    private mutating func stoppedNearDoor(_ fix: LocationFix) -> Bool {
+        if let doorStopSampleAt,
+           (fix.sampledAt.timeIntervalSince(doorStopSampleAt) > 3 || fix.sampledAt <= doorStopSampleAt) {
+            doorStopStartedAt = nil
+        }
+        if let doorStopPoint, hypot(fix.point.x - doorStopPoint.x, fix.point.y - doorStopPoint.y) > 1.5 {
+            doorStopStartedAt = nil
+        }
+        if doorStopStartedAt == nil { doorStopStartedAt = fix.sampledAt }
+        doorStopSampleAt = fix.sampledAt
+        doorStopPoint = fix.point
+        return doorStopStartedAt.map { fix.sampledAt.timeIntervalSince($0) >= 4 } ?? false
+    }
+
+    private mutating func resetDoorEvidence() {
+        doorStopStartedAt = nil
+        doorStopSampleAt = nil
+        doorStopPoint = nil
+    }
+
+    private mutating func resetLegEvidence() {
+        resetDoorEvidence()
+        outsideStartedAt = nil
+        outsideSampleAt = nil
     }
 
     /// Takes the earliest step close to as near as any: a route can double back alongside itself, and a jump ahead onto a
@@ -816,7 +940,8 @@ public struct NavigationSession: Sendable {
         let previous = state
         state = next
         // Clear the timer and reroute record when guidance changes legs, arrives, or ends.
-        if trigger == .legEnded || next == .arrived || next == .ended {
+        if trigger == .legEnded || trigger == .entranceReached || trigger == .exitReached
+            || trigger == .userInside || trigger == .userOutside || next == .arrived || next == .ended {
             deviationStartedAt = nil
             lastOutdoorSampleAt = nil
             attemptedDeviationReroute = false

@@ -132,12 +132,16 @@ struct NavigateScreen: View {
     private func messageBanner(_ message: TripMessage) -> some View {
         let actionTitle: String? = switch message.action {
         case .chooseLocation: "Choose location"
+        case .chooseDoor: "Choose door"
         case .arrive: "I've arrived"
         case nil: nil
         }
         return MessageBanner(text: message.text, actionTitle: actionTitle, action: {
             switch message.action {
             case .chooseLocation:
+                model.clearMessage()
+                recovery = .somewhereElse
+            case .chooseDoor:
                 model.clearMessage()
                 recovery = .somewhereElse
             case .arrive: model.arrive()
@@ -167,6 +171,9 @@ struct NavigateScreen: View {
         } else {
             Button(session.currentInstruction.landmark.map { "I'm near \($0.number)" } ?? "Next step") { model.advanceStep() }
                 .buttonStyle(PanelButtonStyle())
+            if model.hasLaterOutdoorLeg {
+                Button("I'm outside") { model.goOutside() }.buttonStyle(PanelButtonStyle(isPrimary: false))
+            }
             if session.offersManualArrival {
                 Button("I've arrived") { model.arrive() }
                     .buttonStyle(PanelButtonStyle(isPrimary: false))
@@ -183,7 +190,7 @@ struct SomethingWrongSheet: View {
         NavigationStack {
             List {
                 NavigationLink("Path blocked") { PathBlockedList(model: model, close: close) }
-                NavigationLink("I'm somewhere else") { SomewhereElseList(model: model, close: close) }
+                NavigationLink("I'm lost") { SomewhereElseList(model: model, close: close) }
             }
             .navigationTitle("Something wrong?")
             .navigationBarTitleDisplayMode(.inline)
