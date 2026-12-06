@@ -5,12 +5,12 @@ import MapStore
 /// Each reroute runs request, search and install in one synchronous mutating call, so an immediate switch needs no
 /// waiting state; `rerouting` is logged but nothing outside the call can observe it. Time is passed in as `now`, so the
 /// 10 s and 60 s rules can be tested without a clock.
-public struct NavigationSession: Sendable {
-    public enum State: String, Sendable, CaseIterable {
+public struct NavigationSession: Sendable, Codable {
+    public enum State: String, Sendable, CaseIterable, Codable {
         case planned, started, tracking, deviated, rerouting, paused, arrived, ended
     }
 
-    public enum Leg: Sendable, Equatable {
+    public enum Leg: Sendable, Equatable, Codable {
         case outdoor(positioningEnabled: Bool)
         case indoor(positioningEnabled: Bool)
     }
@@ -21,7 +21,7 @@ public struct NavigationSession: Sendable {
     }
 
     /// Outdoor is false in the skeletal product and true with NAV-3; indoor is false until Stretch Goal 2.
-    public struct Positioning: Sendable, Equatable {
+    public struct Positioning: Sendable, Equatable, Codable {
         public let outdoor: Bool
         public let indoor: Bool
 
@@ -31,24 +31,25 @@ public struct NavigationSession: Sendable {
         }
     }
 
-    public enum IndoorPositioningMode: Sendable {
+    public enum IndoorPositioningMode: Sendable, Codable {
         case manual, suggest, automatic
     }
 
-    public struct ArrivalResult: Sendable, Equatable {
+    public struct ArrivalResult: Sendable, Equatable, Codable {
         public let sessionID: UUID
         public let destination: ResolvedEndpoint
     }
 
-    public enum Trigger: String, Sendable {
+    public enum Trigger: String, Sendable, Codable {
         case plan, selectOption, go, gpsAccurate, indoorPositionConfident
         case stepAdvanced, legEnded, offRouteConfirmed, backOnRoute, rerouteRequested
         case rerouteSucceeded, rerouteFailed, rerouteDestinationReached, unavailableReported, constraintRelaxed
         case entranceReached, exitReached, userInside, userOutside
+        case timedOut = "timed_out"
         case appSuspended, resumed, arrivalRule, userArrived, arrivalUndone, arrivalScreenDismissed, cancelled
     }
 
-    public struct Event: Sendable, Equatable {
+    public struct Event: Sendable, Equatable, Codable {
         public let from: State
         public let to: State
         public let trigger: Trigger
@@ -73,6 +74,11 @@ public struct NavigationSession: Sendable {
     public struct RankedRoute: Sendable, Equatable {
         public let route: Route
         public let explanation: String?
+
+        public init(route: Route, explanation: String?) {
+            self.route = route
+            self.explanation = explanation
+        }
     }
 
     /// Everything the options screen needs. `options` is in ranked order and the first is already selected.
@@ -98,7 +104,7 @@ public struct NavigationSession: Sendable {
         }
     }
 
-    public enum RerouteFailure: Sendable, Hashable {
+    public enum RerouteFailure: Sendable, Hashable, Codable {
         case noRouteUnderConstraints([Relaxation])
         case noRoute
         case privateAccessOnly
@@ -806,6 +812,12 @@ public struct NavigationSession: Sendable {
     public mutating func cancel() throws {
         guard state != .arrived else { throw SessionError.invalidTransition(state, .ended) }
         try move(to: .ended, trigger: .cancelled)
+    }
+
+    /// The archive expires sessions that have been inactive for more than two hours.
+    public mutating func timeOut() throws {
+        guard state != .arrived, state != .ended else { throw SessionError.invalidOperation }
+        try move(to: .ended, trigger: .timedOut)
     }
 
     private var isGuiding: Bool { [.started, .tracking, .deviated].contains(state) }

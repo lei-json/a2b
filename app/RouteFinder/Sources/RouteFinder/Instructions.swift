@@ -1,7 +1,7 @@
 import Foundation
 import MapStore
 
-public enum InstructionKind: Sendable, Hashable {
+public enum InstructionKind: Sendable, Hashable, Codable {
     case start, proceed, slightLeft, slightRight, turnLeft, turnRight, uTurn
     case stairsUp, stairsDown, elevator, exitBuilding, enterBuilding, takeConnector, arrive
 
@@ -9,7 +9,7 @@ public enum InstructionKind: Sendable, Hashable {
 }
 
 /// A user-facing step. `edgeOccurrences` indexes the route's ordered half-edge list, so repeated edge IDs remain distinct.
-public struct RouteInstruction: Sendable, Hashable {
+public struct RouteInstruction: Sendable, Hashable, Codable {
     public let kind: InstructionKind
     public let text: String
     public let edgeOccurrences: [Int]
