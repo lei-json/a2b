@@ -2,8 +2,8 @@ import CryptoKit
 import MapStore
 
 /// Where a trip starts or ends, already turned into node IDs by IOPE-1, or a GPS fix or dropped pin in map x and y.
-public struct Endpoint: Sendable, Hashable {
-    public enum Place: Sendable, Hashable {
+public struct Endpoint: Sendable, Hashable, Codable {
+    public enum Place: Sendable, Hashable, Codable {
         /// Equal sets except for a building, whose goal set leaves out exit-only entrances.
         case nodes(starts: [Int], goals: [Int])
         case point(x: Double, y: Double)
@@ -45,7 +45,7 @@ public struct Endpoint: Sendable, Hashable {
 }
 
 /// The trip's hard constraints. Sets become sorted arrays here, so no path depends on per-process hash order.
-public struct Constraints: Sendable, Hashable {
+public struct Constraints: Sendable, Hashable, Codable {
     public let stepFree: Bool
     public let minWidthM: Double?
     public let excludedEdges: [Int]
@@ -82,8 +82,8 @@ public struct AlternativeRequest: Sendable, Hashable {
 }
 
 /// Named apart from SwiftUI's `Path`; the module's own name cannot qualify it, because the module is RouteFinder.
-public struct RoutePath: Sendable, Hashable {
-    public struct HalfEdge: Sendable, Hashable {
+public struct RoutePath: Sendable, Hashable, Codable {
+    public struct HalfEdge: Sendable, Hashable, Codable {
         public let edgeID: Int
         /// 0 for a whole edge; 1, 2, … from the from_node end of a split one.
         public let part: Int
@@ -108,7 +108,7 @@ public struct RoutePath: Sendable, Hashable {
 }
 
 /// Path metrics recomputed from standard edge costs, independent of the search profile that found the path.
-public struct RouteMetrics: Sendable, Hashable {
+public struct RouteMetrics: Sendable, Hashable, Codable {
     public let timeMS: Int
     public let distanceMM: Int
     public let outdoorTimeMS: Int
@@ -128,7 +128,7 @@ public struct Alternatives: Sendable, Hashable {
     public let baselineLabels: [SearchLabel]
 }
 
-public enum Relaxation: Sendable, Hashable {
+public enum Relaxation: Sendable, Hashable, Codable {
     case stepFree, minWidth, both
 }
 

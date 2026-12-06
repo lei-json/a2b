@@ -30,6 +30,7 @@ struct A2BApp: App {
 struct RootView: View {
     let model: TripModel
     let scene: MapScene
+    @Environment(\.scenePhase) private var scenePhase
     @State private var backgroundLocation: CLBackgroundActivitySession?
     @State private var search: SearchMode?
     @State private var panelHeight: CGFloat = 0
@@ -52,6 +53,13 @@ struct RootView: View {
             }
             // GPS starts here so it can supply a start before the user chooses a route.
             .task { model.beginLocating() }
+            .task { await model.persistGuidancePeriodically() }
+            .alert("Continue this trip?", isPresented: Binding(get: { model.showingResumePrompt }, set: { _ in })) {
+                Button("Continue trip", action: model.continueSavedTrip)
+                Button("End trip", role: .destructive, action: model.discardSavedTrip)
+            } message: {
+                Text("You have an unfinished trip from earlier.")
+            }
             // `initial: true` checks whether background location is needed when this view first appears.
             .onChange(of: model.needsBackgroundLocation, initial: true) { _, needsLocation in
                 // Keep the existing stream eligible for lock-screen updates only during outdoor guidance.
@@ -63,6 +71,9 @@ struct RootView: View {
                 }
             }
             .onChange(of: framingKey) { manualCamera = nil }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { model.persistForSuspension() }
+            }
             .onChange(of: model.screen) { _, screen in
                 // Keep directions visible while the user walks without tapping.
                 UIApplication.shared.isIdleTimerDisabled = screen == .navigate || screen == .arrival

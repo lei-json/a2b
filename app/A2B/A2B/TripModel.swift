@@ -33,7 +33,7 @@ enum StartStatus: Equatable {
     case chosen
 }
 
-enum TripPlace: Hashable {
+enum TripPlace: Hashable, Codable {
     case room(Room)
     /// A building comes back from the resolver with no room, so the name has to be kept from the suggestion.
     case building(id: String, name: String)
@@ -46,12 +46,12 @@ enum TripPlace: Hashable {
     }
 }
 
-struct TripStart: Equatable {
+struct TripStart: Equatable, Codable {
     let endpoint: ResolvedEndpoint
     let name: String
 }
 
-struct TripInputs: Equatable {
+struct TripInputs: Equatable, Codable {
     var start: TripStart?
     var destination: TripPlace?
     var preset = Preset.fastest
@@ -89,6 +89,7 @@ final class TripModel {
     /// Each building's doors, named as `suggestions` names them. The IDs are never shown.
     @ObservationIgnored let doors: [String: [(label: String, entranceID: String)]]
     @ObservationIgnored private let launch: LaunchOptions
+    @ObservationIgnored private let archive: SessionArchive
 
     private(set) var inputs = TripInputs()
     private(set) var options: [NavigationSession.RankedRoute] = []
@@ -104,6 +105,8 @@ final class TripModel {
     private(set) var planMessage: String?
     private(set) var planRequest = 0
     private var settledRequest = 0
+    private(set) var showingResumePrompt = false
+    @ObservationIgnored private var pendingRestore: (session: NavigationSession, inputs: TripInputs, savedAt: Date)?
 
     /// What the current session was planned from, so a failed replan puts back whichever input changed.
     @ObservationIgnored private var plannedInputs: TripInputs?
@@ -123,8 +126,11 @@ final class TripModel {
         self.search = search
         self.resolver = resolver
         self.launch = launch
+        let archive = try SessionArchive()
+        self.archive = archive
         edgesByID = Dictionary(uniqueKeysWithValues: graph.edges.map { ($0.edgeID, $0) })
         doors = Dictionary(grouping: resolver.entrances(), by: \.buildingID).mapValues { $0.map { ($0.label, $0.entranceID) } }
+        restoreUnfinishedSession()
     }
 
     // MARK: Derived state
@@ -340,6 +346,7 @@ final class TripModel {
             options = trip.options
             plannedInputs = requested
             settledRequest = request
+            persistSession()
         case .failure(let failure):
             settlePlan(request, failure: failure.message)
         }
@@ -395,6 +402,37 @@ final class TripModel {
         clearTrip()
     }
 
+    func continueSavedTrip() {
+        showingResumePrompt = false
+        guard var pendingRestore else { return }
+        guard Date.now.timeIntervalSince(pendingRestore.savedAt) <= 2 * 60 * 60 else {
+            try? archive.expire(&pendingRestore.session, inputs: pendingRestore.inputs,
+                                mapPackageVersion: graph.packageVersion ?? graph.checksum)
+            self.pendingRestore = nil
+            return
+        }
+        applyRestore(pendingRestore.session, inputs: pendingRestore.inputs)
+        self.pendingRestore = nil
+    }
+
+    func discardSavedTrip() {
+        showingResumePrompt = false
+        guard var pendingRestore else { return }
+        try? archive.discard(&pendingRestore.session, inputs: pendingRestore.inputs,
+                             mapPackageVersion: graph.packageVersion ?? graph.checksum)
+        self.pendingRestore = nil
+    }
+
+    func persistGuidancePeriodically() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
+            if let session, [.started, .tracking, .deviated].contains(session.state) { persistSession() }
+        }
+    }
+
+    func persistForSuspension() { persistSession() }
+
     func clearMessage() {
         message = nil
     }
@@ -412,6 +450,56 @@ final class TripModel {
         startStatus = .unchosen
     }
 
+    private func restoreUnfinishedSession() {
+        guard let (savedSessionValue, savedInputs, savedAt, savedMapVersion) = try? archive.unfinished() else { return }
+        var savedSession = savedSessionValue
+        let age = Date.now.timeIntervalSince(savedAt)
+        guard age <= 2 * 60 * 60 else {
+            try? archive.expire(&savedSession, inputs: savedInputs, mapPackageVersion: savedMapVersion)
+            return
+        }
+        if savedMapVersion != (graph.packageVersion ?? graph.checksum) {
+            try? archive.remove(savedSession.id)
+            var replannedInputs = savedInputs
+            if let start = savedInputs.start {
+                let refreshedStart: ResolvedEndpoint
+                if let room = start.endpoint.room, case .resolved(let resolved) = resolver.resolve(roomID: room.roomID) {
+                    refreshedStart = resolved
+                } else {
+                    let point = savedSession.activeRoute.path.originPoint
+                    let rules = Constraints(stepFree: savedInputs.wheelchair)
+                    let result = resolver.resolve(reroutePoint: point, constraints: rules)
+                    refreshedStart = if case .resolved(let resolved) = result { resolved } else { start.endpoint }
+                }
+                replannedInputs.start = TripStart(endpoint: refreshedStart, name: start.name)
+            }
+            inputs = replannedInputs
+            plannedInputs = replannedInputs
+            planRequest += 1
+            return
+        }
+        if age <= 2 * 60 {
+            applyRestore(savedSession, inputs: savedInputs)
+        } else {
+            pendingRestore = (savedSession, savedInputs, savedAt)
+            showingResumePrompt = true
+        }
+    }
+
+    private func applyRestore(_ restored: NavigationSession, inputs restoredInputs: TripInputs) {
+        inputs = restoredInputs
+        session = restored
+        options = restored.options.map { NavigationSession.RankedRoute(route: $0, explanation: nil) }
+        plannedInputs = restoredInputs
+        settledRequest = planRequest
+        persistSession()
+    }
+
+    private func persistSession() {
+        guard let session else { return }
+        try? archive.save(session, inputs: inputs, mapPackageVersion: graph.packageVersion ?? graph.checksum)
+    }
+
     /// `NavigationSession` is a struct with mutating methods, so every action goes through this one copy. A throw means
     /// nothing changed.
     @discardableResult
@@ -422,6 +510,7 @@ final class TripModel {
         case .success(let value):
             session = current
             keepLegInStep()
+            persistSession()
             return value
         case .failure:
             message = TripMessage(text: Self.failedCall)
@@ -580,6 +669,7 @@ final class TripModel {
             let result = try current.receive(fix, receivedAt: now, resolver: resolver)
             session = current
             keepLegInStep()
+            persistSession()
             if let result { presentReroute(result) }
             if let fix, let session, isOutdoors { suggestDifferentDoor(near: fix, session: session) }
         } catch {

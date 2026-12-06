@@ -2,8 +2,8 @@ import Foundation
 import MapStore
 
 /// A stretch of one route on one floor or outdoors (IOPE-3). Consecutive legs of the same mode differ by floor.
-public struct RouteLeg: Sendable, Hashable {
-    public enum Mode: Sendable, Hashable {
+public struct RouteLeg: Sendable, Hashable, Codable {
+    public enum Mode: Sendable, Hashable, Codable {
         case outdoor, indoor
     }
 
@@ -20,7 +20,7 @@ public struct RouteLeg: Sendable, Hashable {
 
 /// One half-edge as a line to draw, in map metres. Clipped where GPS snapping split the edge, so a route drawn from an
 /// outdoor start begins at the start rather than at the far end of the path it landed on.
-public struct RouteSegment: Sendable, Hashable {
+public struct RouteSegment: Sendable, Hashable, Codable {
     public let edgeOccurrence: Int
     /// Nil outdoors.
     public let floorID: String?
@@ -29,12 +29,12 @@ public struct RouteSegment: Sendable, Hashable {
 
 /// Why a route exists and what it replaced, which `RoutePath` can't say. Immutable, so a `routeID` always means one
 /// fixed record.
-public struct Route: Sendable, Hashable {
-    public enum Role: String, Sendable {
+public struct Route: Sendable, Hashable, Codable {
+    public enum Role: String, Sendable, Codable {
         case baseline, alternative, reroute
     }
 
-    public enum RerouteReason: String, Sendable {
+    public enum RerouteReason: String, Sendable, Codable {
         case offRoute = "off_route"
         case userRequest = "user_request"
         case exclusionAdded = "exclusion_added"
