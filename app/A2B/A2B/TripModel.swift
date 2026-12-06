@@ -602,7 +602,7 @@ final class TripModel {
         }) else { return nil }
         return indoor.edgeOccurrences.lazy.compactMap { occurrence in
             let half = session.activeRoute.path.halfEdges[occurrence]
-            return edgesByID[half.edgeID].flatMap { $0.transitionType == .entrance ? $0.refID : nil }
+            return self.edgesByID[half.edgeID].flatMap { $0.transitionType == .entrance ? $0.refID : nil }
         }.first
     }
 

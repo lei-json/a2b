@@ -203,7 +203,7 @@ public struct EndpointResolver: Sendable {
                                within distanceM: Double) -> NearbyEntrance? {
         entrances { $0 == buildingID }.compactMap { entrance in
             guard entrance.entranceID != entranceID,
-                  case .nodes(let starts, _) = entrance.endpoint.place,
+                  case .nodes(let starts, _) = entrance.endpoint.endpoint.place,
                   let node = starts.first.flatMap({ nodes[$0] }) else { return nil }
             let distance = hypot(point.x - node.x, point.y - node.y)
             return distance <= distanceM
