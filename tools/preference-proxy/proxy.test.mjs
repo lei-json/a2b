@@ -88,6 +88,32 @@ test("allows a provider response after the former 3.5-second budget", async () =
   assert.deepEqual(await response.json(), preference);
 });
 
+test("applies one deadline across the complete provider failover sequence", async () => {
+  const configured = env("openrouter,cerebras");
+  configured.PREFERENCE_REQUEST_TIMEOUT_MS = "80";
+  let calls = 0;
+  let secondSignal;
+  const response = await handlePreference(
+    clientRequest(JSON.stringify({ text: "Stay indoors" })),
+    configured,
+    async (_input, { signal }) => {
+      calls += 1;
+      if (calls === 1) return new Response(null, { status: 429 });
+      secondSignal = signal;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(completion(JSON.stringify(preference))), 200);
+        signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        }, { once: true });
+      });
+    },
+  );
+  assert.equal(response.status, 504);
+  assert.equal(calls, 2);
+  assert.equal(secondSignal.aborted, true);
+});
+
 test("accepts a structured completion returned as an object", async () => {
   const response = await handlePreference(
     clientRequest(JSON.stringify({ text: "Stay indoors" })),

@@ -21,7 +21,7 @@ import Testing
     #expect(request.contentType == "application/json")
     #expect(request.promptVersion == String(PreferenceRequest.promptVersion))
     #expect(request.authorization == nil)
-    #expect(request.timeoutInterval == .greatestFiniteMagnitude)
+    #expect(request.timeoutInterval == PreferenceProxySession.requestTimeout)
 
     let body = try #require(request.body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
     let fields = try #require(body["current"] as? [String: Any])
