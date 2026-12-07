@@ -16,7 +16,7 @@ import Testing
     #expect(result?.preset == .stayIndoors)
     #expect(result?.scope == .thisTrip)
 
-    let request = try #require(PreferenceProxyTestCapture.take(path: "/interpret"))
+    let request = try #require(PreferenceProxyTestCapture.shared.take(path: "/interpret"))
     #expect(request.method == "POST")
     #expect(request.contentType == "application/json")
     #expect(request.promptVersion == String(PreferenceRequest.promptVersion))
