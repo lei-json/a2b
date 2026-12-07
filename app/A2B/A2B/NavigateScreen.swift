@@ -20,7 +20,11 @@ struct NavigateScreen: View {
             if let session = model.session {
                 stepBanner(session)
                 Spacer(minLength: 0)
-                panel(session)
+                if case .differentDoor(let entranceID)? = model.message?.action {
+                    differentDoorPanel(entranceID)
+                } else {
+                    panel(session)
+                }
             }
         }
         .sheet(item: $recovery) { sheet in
@@ -41,16 +45,29 @@ struct NavigateScreen: View {
         }
     }
 
+    /// S4i shows while GPS has confirmed the user is off the route and the reroute hasn't landed yet.
+    private func isOffRoute(_ session: NavigationSession) -> Bool {
+        session.state == .deviated || session.state == .rerouting
+    }
+
     private func stepBanner(_ session: NavigationSession) -> some View {
-        Button {
+        let offRoute = isOffRoute(session)
+        return Button {
             model.clearMessage()
             withAnimation(.snappy) { showsSteps.toggle() }
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(session.currentInstruction.text).font(.system(size: 17, weight: .bold))
-                    .multilineTextAlignment(.leading)
-                stepDetails(session)
-                if showsSteps { remainingSteps(session) }
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Eyebrow(text: offRoute ? "Off route" : "Now").opacity(0.85)
+                    Text(offRoute ? "Finding a new route from here…" : session.currentInstruction.text)
+                        .font(.system(size: 19, weight: .bold))
+                        .multilineTextAlignment(.leading)
+                    if !offRoute { stepDetails(session) }
+                    if showsSteps { remainingSteps(session) }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: showsSteps ? "chevron.up" : "chevron.right").font(.system(size: 15, weight: .semibold))
+                    .padding(.top, 14)
             }
             .foregroundStyle(.white)
             .padding(14)
@@ -66,21 +83,18 @@ struct NavigateScreen: View {
     @ViewBuilder private func stepDetails(_ session: NavigationSession) -> some View {
         let instruction = session.currentInstruction
         let facts = [instruction.distanceM > 0 ? "\(instruction.distanceM) m" : nil,
-                     instruction.floorLabel.map { "Floor \($0)" },
-                     session.remainingInstructions.count.stepsLeftText].compactMap(\.self)
-        Text(facts.joined(separator: " · ")).font(.footnote).opacity(0.9)
+                     instruction.floorLabel.map { "Floor \($0)" }].compactMap(\.self)
+        if model.isOutdoors, session.remainingInstructions.count > 1 {
+            Text("Next: \(session.remainingInstructions[1].text)").font(.footnote.weight(.medium))
+        }
+        if !facts.isEmpty { Text(facts.joined(separator: " · ")).font(.footnote).opacity(0.9) }
         if model.isOutdoors {
-            if session.remainingInstructions.count > 1 {
-                Text("Next: \(session.remainingInstructions[1].text)").font(.footnote.weight(.medium))
-            }
             // Refreshes on its own, because no new fix arrives to trigger an update when the signal stops.
             TimelineView(.periodic(from: .now, by: 1)) { timeline in
                 if model.isWaitingForGPS(at: timeline.date) {
                     Text("Waiting for GPS").font(.footnote.weight(.semibold))
                 }
             }
-        } else if let landmark = session.lastConfirmedLandmark {
-            Text("Last confirmed: near \(landmark.number)").font(.footnote.weight(.medium))
         }
     }
 
@@ -102,50 +116,70 @@ struct NavigateScreen: View {
 
     private func panel(_ session: NavigationSession) -> some View {
         BottomPanel(height: $panelHeight) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(session.remainingTimeMS.timeLeftText).font(.system(size: 30, weight: .bold))
-                Text("left").font(.subheadline).foregroundStyle(.muted)
-                Spacer()
-            }
-            TimelineView(.explicit([model.noticeDeadline])) { timeline in
-                if let notice = model.notice(at: timeline.date) { MessageBanner(text: notice, color: .brand) }
-            }
-            if let message = model.message { messageBanner(message) }
-            if model.isOutdoors { outdoorButtons } else { indoorButtons(session) }
-            HStack {
-                Button("Something wrong?") {
-                    model.clearMessage()
-                    recovery = .somethingWrong
+            HStack(alignment: .center) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(session.remainingTimeMS.timeLeftText).font(.system(size: 30, weight: .bold))
+                    Text("left · \(session.remainingInstructions.count.stepsLeftText)").font(.subheadline).foregroundStyle(.muted)
                 }
-                .foregroundStyle(.warning)
                 Spacer()
                 Button("End trip") {
                     model.clearMessage()
                     confirmsEnd = true
                 }
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(.danger)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(.softDanger, in: Capsule())
+            }
+            // Shown as a checkpoint, not a live position, because indoors the app only knows the last step confirmed.
+            if !model.isOutdoors, let landmark = session.lastConfirmedLandmark {
+                (Text("Last confirmed: ").foregroundStyle(.muted) + Text("near \(landmark.number)").fontWeight(.semibold))
+                    .font(.footnote)
+            }
+            TimelineView(.explicit([model.noticeDeadline])) { timeline in
+                if let notice = model.notice(at: timeline.date) { MessageBanner(text: notice, color: .brand) }
+            }
+            if let message = model.message { messageBanner(message) }
+            // Off route, the reroute is already on its way, so the step buttons would only race it.
+            if !isOffRoute(session) {
+                if model.isOutdoors { outdoorButtons } else { indoorButtons(session) }
+            }
+            Button("Something wrong?") {
+                model.clearMessage()
+                recovery = .somethingWrong
             }
             .font(.footnote.weight(.semibold))
+            .foregroundStyle(.brand)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// S4j: GPS puts the user by a door of the destination building that the route doesn't use.
+    private func differentDoorPanel(_ entranceID: String) -> some View {
+        BottomPanel(height: $panelHeight, showsGrabber: true) {
+            Text("Did you go in a different door?").font(.system(size: 22, weight: .bold))
+            Text("You're near a door that isn't on your route.").font(.subheadline).foregroundStyle(.muted)
+            Button("Yes, reroute from this door") { model.rerouteFromDoor(entranceID) }
+                .buttonStyle(PanelButtonStyle(height: CGFloat.routeButtonHeight))
+            Button("No, keep my route") { model.keepRouteAtDoor(entranceID) }
+                .buttonStyle(PanelButtonStyle(isPrimary: false))
         }
     }
 
     private func messageBanner(_ message: TripMessage) -> some View {
         let actionTitle: String? = switch message.action {
         case .chooseLocation: "Choose location"
-        case .chooseDoor: "Choose door"
         case .arrive: "I've arrived"
-        case nil: nil
+        case .differentDoor, nil: nil
         }
         return MessageBanner(text: message.text, actionTitle: actionTitle, action: {
             switch message.action {
             case .chooseLocation:
                 model.clearMessage()
                 recovery = .somewhereElse
-            case .chooseDoor:
-                model.clearMessage()
-                recovery = .somewhereElse
             case .arrive: model.arrive()
-            case nil: break
+            case .differentDoor, nil: break
             }
         })
     }
@@ -213,15 +247,36 @@ struct PathBlockedList: View {
     }
 
     var body: some View {
-        List(Array(steps.enumerated()), id: \.offset) { _, step in
-            Button(step.text) {
-                model.reportBlocked(step)
-                close()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Which step is blocked?").font(.system(size: 22, weight: .bold))
+                Text("We'll reroute you right away.").font(.footnote).foregroundStyle(.muted)
+                    .padding(.top, 2).padding(.bottom, 10)
+                ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                    Button {
+                        model.reportBlocked(step)
+                        close()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text("\(index + 1)").font(.caption.weight(.bold)).foregroundStyle(.brand)
+                                .frame(width: 24, height: 24)
+                                .background(.softBrand, in: Circle())
+                            Text(step.text).font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 12)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    Divider()
+                }
+                Button("Cancel", action: close)
+                    .buttonStyle(PanelButtonStyle(isPrimary: false))
+                    .padding(.top, 12)
             }
-            .foregroundStyle(.ink)
+            .padding(CGFloat.screenMargin)
         }
-        .navigationTitle("Path blocked")
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
     }
 }
 

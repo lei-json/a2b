@@ -59,11 +59,6 @@ struct RootView: View {
             // GPS starts here so it can supply a start before the user chooses a route.
             .task { model.beginLocating() }
             .task { await model.persistGuidancePeriodically() }
-            .alert("Continue to \(model.savedTripDestination ?? "your destination")?",
-                   isPresented: Binding(get: { model.savedTripDestination != nil }, set: { _ in })) {
-                Button("Continue trip") { model.continueSavedTrip() }
-                Button("Start over", role: .cancel, action: model.discardSavedTrip)
-            }
             // `initial: true` checks whether background location is needed when this view first appears.
             .task(id: scenePhase) {
                 if scenePhase == .active { await model.refreshWeather() }

@@ -8,31 +8,37 @@ struct HomeScreen: View {
     @Binding var search: SearchMode?
 
     var body: some View {
+        // Refresh at the deadline because a silent GPS feed cannot refresh this panel on its own.
+        TimelineView(.explicit([model.findingDeadline])) { timeline in
+            if case .chooseRoom(let reason) = model.startStatus(at: timeline.date), model.savedTripDestination == nil {
+                noLocation(reason)
+            } else {
+                home(at: timeline.date)
+            }
+        }
+    }
+
+    private func home(at now: Date) -> some View {
         BottomPanel(height: $panelHeight) {
-            Button("Back", systemImage: "chevron.left") { model.chooseStartAgain() }
-                .font(.footnote.weight(.medium))
+            // A reopened trip has no start chosen yet, so there is nothing to go back to.
+            if model.savedTripDestination == nil {
+                Button("Back", systemImage: "chevron.left") { model.chooseStartAgain() }
+                    .font(.footnote.weight(.medium))
+            }
             Button { search = .destination } label: {
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                    Text("Where to?").font(.system(size: 17, weight: .semibold))
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.muted)
+                    Text("Where to?").font(.system(size: 17, weight: .semibold)).foregroundStyle(.muted)
                     Spacer()
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .frame(height: CGFloat.routeButtonHeight)
                 .background(.controlSurface, in: .rect(cornerRadius: CGFloat.buttonRadius))
             }
             .buttonStyle(.plain)
-            startRow
-        }
-    }
-
-    private var startRow: some View {
-        // Refresh at the deadline because a silent GPS feed cannot refresh this row on its own.
-        TimelineView(.explicit([model.findingDeadline])) { timeline in
-            switch model.startStatus(at: timeline.date) {
-            case .finding, .unchosen:
-                Text("Finding your location").font(.footnote).foregroundStyle(.muted)
-            case .chosen:
+            if let destination = model.savedTripDestination {
+                resumeRow(destination)
+            } else if model.startStatus(at: now) == .chosen {
                 Button { search = .start } label: {
                     HStack(spacing: 4) {
                         Text("From").foregroundStyle(.muted)
@@ -41,12 +47,43 @@ struct HomeScreen: View {
                     .font(.footnote.weight(.medium))
                 }
                 .buttonStyle(.plain)
-            // Show a room button when GPS cannot supply a start, with a reason if we have one.
-            case .chooseRoom(let reason):
-                if let reason { Text(reason).font(.footnote).foregroundStyle(.warning) }
-                Button("Choose a room") { search = .start }
-                    .font(.footnote.weight(.semibold))
+            } else {
+                Text("Finding your location").font(.footnote).foregroundStyle(.muted)
             }
+        }
+    }
+
+    /// S1a: a trip left within the last 2 hours. Picking a new destination discards it.
+    private func resumeRow(_ destination: String) -> some View {
+        Button { model.continueSavedTrip() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(.brand)
+                    .frame(width: 38, height: 38)
+                    .background(.softBrand, in: .rect(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Resume trip").font(.system(size: 16, weight: .semibold))
+                    Text([destination, model.savedTripRemainingMS.map { "\($0.timeLeftText) remaining" }]
+                        .compactMap(\.self).joined(separator: " · "))
+                        .font(.footnote).foregroundStyle(.muted)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.muted)
+            }
+            .padding(12)
+            .overlay { RoundedRectangle(cornerRadius: CGFloat.buttonRadius).stroke(Color.line, lineWidth: 1) }
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// S1b: GPS gave no usable start, so a room is the way forward.
+    private func noLocation(_ reason: String?) -> some View {
+        BottomPanel(height: $panelHeight, showsGrabber: true) {
+            Text("We can't find your location").font(.system(size: 22, weight: .bold))
+            Text(reason ?? "GPS couldn't find you. Choose the room you're in.")
+                .font(.subheadline).foregroundStyle(.muted)
+            Button("Choose a room") { search = .start }
+                .buttonStyle(PanelButtonStyle(height: CGFloat.routeButtonHeight))
         }
     }
 }

@@ -94,7 +94,9 @@ struct TripInputs: Equatable, Codable {
 
 struct TripMessage: Equatable {
     enum Action: Equatable {
-        case chooseLocation, chooseDoor, arrive
+        case chooseLocation, arrive
+        /// The door GPS found the user near, so "Yes" reroutes from it in one tap.
+        case differentDoor(entranceID: String)
     }
 
     let text: String
@@ -156,6 +158,8 @@ final class TripModel {
     /// One loop only: an `AsyncStream` splits its elements between consumers, so everything reads from here.
     @ObservationIgnored private var locationLoop: Task<Void, Never>?
     @ObservationIgnored private var walkLog: FileHandle?
+    /// Doors the user said they didn't use this trip, so standing near one doesn't ask again.
+    @ObservationIgnored private var declinedDoors: Set<String> = []
 
     init(launch: LaunchOptions = LaunchOptions(), weather: CampusWeather? = nil,
          preferenceInterpreter: PreferenceInterpreter? = nil, archive: SessionArchive,
@@ -181,7 +185,8 @@ final class TripModel {
     /// Derived, so the screen and the trip can't disagree. It depends on a destination rather than a session, because the
     /// first plan can fail and leave no session.
     var screen: Screen {
-        guard inputs.destination != nil else { return startStatus == .unchosen ? .start : .home }
+        // A trip left unfinished reopens on Home, where its Resume row is.
+        guard inputs.destination != nil else { return startStatus == .unchosen && savedTrip == nil ? .start : .home }
         return switch session?.state {
         case nil, .planned: .route
         case .arrived: .arrival
@@ -195,6 +200,19 @@ final class TripModel {
     var isInterpretingPreference: Bool { preferenceRequest != nil }
     var canInterpretPreference: Bool { preferenceInterpreter != nil }
     var savedTripDestination: String? { savedTrip?.destination.resolve(in: graph.directory)?.name }
+    var savedTripRemainingMS: Int? { savedTrip.flatMap { NavigationSession.restore($0.navigation)?.remainingTimeMS } }
+
+    /// Names a typed preference from its validated fields, never the typed text, so the route screen shows what was applied.
+    var typedPreferenceLabel: String? {
+        guard let preference = inputs.preference, preference.source == .typed else { return nil }
+        return switch (preference.outdoorTolerance, preference.preset) {
+        case (OutdoorTolerance.none?, _), (_, .stayIndoors): "Keeping you indoors"
+        case (OutdoorTolerance.low?, _): "Less time outside"
+        case (_, .balanced): "Balancing time and comfort"
+        case _ where preference.fewerFloorChanges: "Fewer floor changes"
+        default: "Fastest route"
+        }
+    }
     var isOutdoors: Bool { session?.currentRouteLeg.mode == .outdoor }
     // Allow background updates only during outdoor guidance that uses live phone GPS.
     var needsBackgroundLocation: Bool {
@@ -283,6 +301,8 @@ final class TripModel {
         }
         guard let place, place != inputs.destination else { return }
         invalidatePreferenceRequest()
+        // A new destination replaces the trip offered on Home.
+        discardSavedTrip()
         inputs.destination = place
         requestPlan()
     }
@@ -356,7 +376,7 @@ final class TripModel {
             preferenceMessage = "Preference unchanged. You can use the preset buttons."
             return
         }
-        preferenceMessage = "Preference applied for this trip."
+        // No success message: the route screen names the applied preference on its "Why" line and Preferences button.
         guard preference != inputs.preference else { return }
         inputs.preference = preference
         requestPlan()
@@ -545,6 +565,10 @@ final class TripModel {
         message = nil
     }
 
+    func clearPlanMessage() {
+        planMessage = nil
+    }
+
     // MARK: Trip restore
 
     func continueSavedTrip(now: Date = .now) {
@@ -647,6 +671,7 @@ final class TripModel {
         savedTrip = nil
         lastCheckpointAt = nil
         oldestResumeFix = nil
+        declinedDoors = []
         inputs = TripInputs()
         session = nil
         options = []
@@ -730,6 +755,11 @@ final class TripModel {
             return
         }
         reroute { [search] in try $0.rerouteFromHere(origin: origin, now: .now, search: search) }
+    }
+
+    func keepRouteAtDoor(_ entranceID: String) {
+        declinedDoors.insert(entranceID)
+        message = nil
     }
 
     func rerouteFromDoor(_ entranceID: String) {
@@ -847,8 +877,9 @@ final class TripModel {
         guard message == nil, fix.isAccurate, session.currentRouteLeg.mode == .outdoor,
               let buildingID = session.destination.room?.buildingID ?? session.destination.endpoint.building,
               let selected = selectedEntranceID(in: session),
-              resolver.nearbyEntrance(to: fix.point, in: buildingID, excluding: selected, within: 12) != nil else { return }
-        message = TripMessage(text: "Did you go in a different door?", action: .chooseDoor)
+              let door = resolver.nearbyEntrance(to: fix.point, in: buildingID, excluding: selected, within: 12),
+              !declinedDoors.contains(door.entranceID) else { return }
+        message = TripMessage(text: "Did you go in a different door?", action: .differentDoor(entranceID: door.entranceID))
     }
 
     private func selectedEntranceID(in session: NavigationSession) -> String? {
