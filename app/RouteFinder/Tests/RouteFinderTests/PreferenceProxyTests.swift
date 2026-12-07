@@ -2,7 +2,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
-import RouteFinder
+@testable import RouteFinder
 import Testing
 
 @Test func preferenceProxyPostsOnlyTheInputAndRankingFields() async throws {
