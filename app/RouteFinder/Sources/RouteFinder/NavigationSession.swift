@@ -5,7 +5,7 @@ import MapStore
 /// Each reroute runs request, search and install in one synchronous mutating call, so an immediate switch needs no
 /// waiting state; `rerouting` is logged but nothing outside the call can observe it. Time is passed in as `now`, so the
 /// 10 s and 60 s rules can be tested without a clock.
-public struct NavigationSession: Sendable {
+public struct NavigationSession: Sendable, Codable {
     public enum State: String, Sendable, CaseIterable, Codable {
         case planned, started, tracking, deviated, rerouting, paused, arrived, ended
     }
@@ -35,7 +35,7 @@ public struct NavigationSession: Sendable {
         case manual, suggest, automatic
     }
 
-    public struct ArrivalResult: Sendable, Equatable {
+    public struct ArrivalResult: Sendable, Equatable, Codable {
         public let sessionID: UUID
         public let destination: ResolvedEndpoint
     }
@@ -44,6 +44,8 @@ public struct NavigationSession: Sendable {
         case plan, selectOption, go, gpsAccurate, indoorPositionConfident
         case stepAdvanced, legEnded, offRouteConfirmed, backOnRoute, rerouteRequested
         case rerouteSucceeded, rerouteFailed, rerouteDestinationReached, unavailableReported, constraintRelaxed
+        case entranceReached, exitReached, userInside, userOutside
+        case timedOut = "timed_out"
         case appSuspended, resumed, arrivalRule, userArrived, arrivalUndone, arrivalScreenDismissed, cancelled
     }
 
@@ -108,7 +110,7 @@ public struct NavigationSession: Sendable {
         }
     }
 
-    public enum RerouteFailure: Sendable, Hashable {
+    public enum RerouteFailure: Sendable, Hashable, Codable {
         case noRouteUnderConstraints([Relaxation])
         case noRoute
         case privateAccessOnly
@@ -163,6 +165,11 @@ public struct NavigationSession: Sendable {
     private var lastGPSAt: TimeInterval?
     private var deviationStartedAt: Date?
     private var lastOutdoorSampleAt: Date?
+    private var doorStopStartedAt: Date?
+    private var doorStopSampleAt: Date?
+    private var doorStopPoint: MapPoint?
+    private var outsideStartedAt: Date?
+    private var outsideSampleAt: Date?
     // Bad fixes can break the countdown, but only a confirmed return can rearm an attempted reroute.
     private var attemptedDeviationReroute = false
     /// After an undone arrival, someone still standing at the point isn't arriving again until they've left it.
@@ -393,6 +400,15 @@ public struct NavigationSession: Sendable {
     /// Jumps to the first step of the next leg of that kind, and stays put when none is ahead: "I'm inside" can be said
     /// where the route doesn't expect it. A new leg shouldn't inherit the old one's hold or failure.
     public mutating func advanceLeg(to next: LegKind) throws {
+        try advanceLeg(to: next, trigger: next == .indoor ? .userInside : .userOutside)
+    }
+
+    /// Keeps the guidance mode aligned with a route step after a tap or a route-progress update.
+    public mutating func followRouteLeg(to next: LegKind) throws {
+        try advanceLeg(to: next, trigger: .legEnded)
+    }
+
+    private mutating func advanceLeg(to next: LegKind, trigger: Trigger) throws {
         guard isGuiding else { throw SessionError.invalidOperation }
         leg = Self.leg(outdoor: next == .outdoor, positioning)
         let mode: RouteLeg.Mode = next == .outdoor ? .outdoor : .indoor
@@ -403,7 +419,8 @@ public struct NavigationSession: Sendable {
             stepIndex = target.instructions.lowerBound
         }
         clearHold()
-        try move(to: .started, trigger: .legEnded)
+        resetLegEvidence()
+        try move(to: .started, trigger: trigger)
     }
 
     /// Doesn't enter `deviated` during a hold, so the user isn't prompted again until it ends. Level-based: NAV-3 calls
@@ -443,6 +460,7 @@ public struct NavigationSession: Sendable {
         guard origin?.type ?? .outdoorPoint == .outdoorPoint else { throw SessionError.notAnOutdoorOrigin }
         guard !isGated(at: now, hasOrigin: origin != nil) else { return .suppressed }
         guard let origin else { return holdForNoKnownOrigin(now) }
+        // Pass the same snapped location used for the distance check so the reroute begins there.
         return try reroute(from: origin.endpoint, reason: .offRoute, constraints, now, search,
                            originLocation: originLocation)
     }
@@ -544,6 +562,7 @@ public struct NavigationSession: Sendable {
         _ = try receiveOutdoorFix(fix, receivedAt: receivedAt)
     }
 
+    // Use recent, newer readings for progress. NAV-6 gets the original point and times for its own arrival check.
     private mutating func receiveOutdoorFix(_ fix: LocationFix, receivedAt: Date) throws -> Bool {
         guard isGuiding, case .outdoor(positioningEnabled: true) = leg else { return false }
 
@@ -568,18 +587,28 @@ public struct NavigationSession: Sendable {
     }
 
     /// Live guidance checks arrival first, then measures deviation using the snapped point on the outdoor network.
+    // Time a deviation only when the snapped point is farther away than both 15 metres and the estimated GPS error.
     public mutating func receive(_ fix: LocationFix?, receivedAt: Date,
                                  resolver: EndpointResolver) throws -> RerouteResult? {
-        guard isGuiding, case .outdoor(positioningEnabled: true) = leg else { return nil }
-        guard let fix, receivedAt.timeIntervalSince(fix.sampledAt) <= LocationFix.maximumAge else {
+        guard isGuiding else { return nil }
+        guard let fix, (0...LocationFix.maximumAge).contains(receivedAt.timeIntervalSince(fix.sampledAt)) else {
             deviationStartedAt = nil
+            resetLegEvidence()
             return nil
         }
+        if currentRouteLeg.mode == .indoor {
+            try updateIndoorExit(fix, resolver: resolver)
+            return nil
+        }
+        guard case .outdoor(positioningEnabled: true) = leg else { return nil }
         let previousSample = lastOutdoorSampleAt
         guard try receiveOutdoorFix(fix, receivedAt: receivedAt), isGuiding, currentRouteLeg.mode == .outdoor else {
             deviationStartedAt = nil
             return nil
         }
+
+        try updateIndoorEntry(fix, resolver: resolver)
+        guard currentRouteLeg.mode == .outdoor else { return nil }
 
         let search = resolver.search
         guard let location = resolver.outdoorSnap(for: fix.point, constraints: constraints),
@@ -608,6 +637,7 @@ public struct NavigationSession: Sendable {
             startedAt = fix.sampledAt
             deviationStartedAt = startedAt
         }
+        // After ten seconds of qualifying readings, request a reroute. An accurate return can allow a later episode.
         guard fix.sampledAt.timeIntervalSince(startedAt) >= 10 else { return nil }
 
         if state == .tracking { try reportOffRoute(now: receivedAt) }
@@ -621,8 +651,108 @@ public struct NavigationSession: Sendable {
         return result
     }
 
+    private mutating func updateIndoorEntry(_ fix: LocationFix, resolver: EndpointResolver) throws {
+        guard let indoor = immediateLeg(after: currentRouteLeg, mode: .indoor),
+              let outdoorEdge = currentRouteLeg.edgeOccurrences.last,
+              let doorPoint = activeRoute.geometry[outdoorEdge].points.last,
+              let buildingID = destination.room?.buildingID ?? destination.endpoint.building else {
+            resetDoorEvidence()
+            return
+        }
+        let distance = hypot(fix.point.x - doorPoint.x, fix.point.y - doorPoint.y)
+        guard distance <= 18 else { resetDoorEvidence(); return }
+        if let selectedEntrance = entranceID(in: indoor, resolver: resolver),
+           let otherEntrance = resolver.nearbyEntrance(to: fix.point, in: buildingID,
+                                                      excluding: selectedEntrance, within: 18),
+           otherEntrance.distanceM < distance { return }
+
+        let stopped = stoppedNearDoor(fix)
+        let lowAccuracyAtDoor = fix.accuracyM.isFinite && fix.accuracyM > 20 && fix.accuracyM <= 100
+        let insideTarget = resolver.isInsideBuilding(fix.point, buildingID: buildingID)
+        let progressedToDoor = fix.isAccurate && distance <= 8
+        guard insideTarget || lowAccuracyAtDoor || stopped || progressedToDoor else { return }
+        guard indoor.instructions.lowerBound >= currentRouteLeg.instructions.upperBound else { return }
+        try advanceLeg(to: .indoor, trigger: .entranceReached)
+    }
+
+    private mutating func updateIndoorExit(_ fix: LocationFix, resolver: EndpointResolver) throws {
+        guard fix.isAccurate, let outdoor = immediateLeg(after: currentRouteLeg, mode: .outdoor),
+              let exitPoint = activeRoute.geometry[outdoor.edgeOccurrences.lowerBound].points.first,
+              let floorID = currentRouteLeg.floorID,
+              let buildingID = resolver.graph.floors.first(where: { $0.floorID == floorID })?.buildingID,
+              stepIndex == currentRouteLeg.instructions.upperBound - 1 else {
+            outsideStartedAt = nil
+            outsideSampleAt = nil
+            return
+        }
+
+        let nearRouteExit = hypot(fix.point.x - exitPoint.x, fix.point.y - exitPoint.y) <= 15
+        let outsideBuilding = resolver.isOutsideBuilding(fix.point, buildingID: buildingID, marginM: 2)
+        if nearRouteExit && outsideBuilding {
+            try advanceLeg(to: .outdoor, trigger: .exitReached)
+            return
+        }
+
+        guard resolver.isOutsideBuilding(fix.point, buildingID: buildingID, marginM: 10) else {
+            outsideStartedAt = nil
+            outsideSampleAt = nil
+            return
+        }
+        if let outsideSampleAt,
+           (fix.sampledAt.timeIntervalSince(outsideSampleAt) > 3 || fix.sampledAt <= outsideSampleAt) {
+            outsideStartedAt = nil
+        }
+        if outsideStartedAt == nil { outsideStartedAt = fix.sampledAt }
+        outsideSampleAt = fix.sampledAt
+        if let outsideStartedAt, fix.sampledAt.timeIntervalSince(outsideStartedAt) >= 10 {
+            try advanceLeg(to: .outdoor, trigger: .exitReached)
+        }
+    }
+
+    private func immediateLeg(after current: RouteLeg, mode: RouteLeg.Mode) -> RouteLeg? {
+        guard let index = activeRoute.legs.firstIndex(of: current),
+              let next = activeRoute.legs.dropFirst(index + 1).first(where: { !$0.instructions.isEmpty }) else { return nil }
+        return next.mode == mode && !next.instructions.isEmpty ? next : nil
+    }
+
+    private func entranceID(in leg: RouteLeg, resolver: EndpointResolver) -> String? {
+        leg.edgeOccurrences.lazy.compactMap { occurrence in
+            let half = activeRoute.path.halfEdges[occurrence]
+            guard let position = resolver.search.index.edgeOf[half.edgeID],
+                  resolver.search.index.edges[position].transitionType == .entrance else { return nil }
+            return resolver.search.index.refOf[position]
+        }.first
+    }
+
+    private mutating func stoppedNearDoor(_ fix: LocationFix) -> Bool {
+        if let doorStopSampleAt,
+           (fix.sampledAt.timeIntervalSince(doorStopSampleAt) > 3 || fix.sampledAt <= doorStopSampleAt) {
+            doorStopStartedAt = nil
+        }
+        if let doorStopPoint, hypot(fix.point.x - doorStopPoint.x, fix.point.y - doorStopPoint.y) > 1.5 {
+            doorStopStartedAt = nil
+        }
+        if doorStopStartedAt == nil { doorStopStartedAt = fix.sampledAt }
+        doorStopSampleAt = fix.sampledAt
+        doorStopPoint = fix.point
+        return doorStopStartedAt.map { fix.sampledAt.timeIntervalSince($0) >= 4 } ?? false
+    }
+
+    private mutating func resetDoorEvidence() {
+        doorStopStartedAt = nil
+        doorStopSampleAt = nil
+        doorStopPoint = nil
+    }
+
+    private mutating func resetLegEvidence() {
+        resetDoorEvidence()
+        outsideStartedAt = nil
+        outsideSampleAt = nil
+    }
+
     /// Takes the earliest step close to as near as any: a route can double back alongside itself, and a jump ahead onto a
     /// parallel path couldn't be undone, since steps only move forward. Stops at the leg's last step for "I'm inside".
+    // Prefer an earlier section within ten metres of the best match to avoid skipping steps where the route doubles back.
     private mutating func advanceOutdoorStep(to point: MapPoint) {
         let current = currentRouteLeg
         let steps = activeRoute.instructions.indices.filter { current.instructions.contains($0) && $0 > stepIndex }
@@ -703,6 +833,12 @@ public struct NavigationSession: Sendable {
     public mutating func cancel() throws {
         guard state != .arrived else { throw SessionError.invalidTransition(state, .ended) }
         try move(to: .ended, trigger: .cancelled)
+    }
+
+    /// The archive expires sessions that have been inactive for more than two hours.
+    public mutating func timeOut() throws {
+        guard state != .arrived, state != .ended else { throw SessionError.invalidOperation }
+        try move(to: .ended, trigger: .timedOut)
     }
 
     private var isGuiding: Bool { [.started, .tracking, .deviated].contains(state) }
@@ -836,7 +972,9 @@ public struct NavigationSession: Sendable {
         guard allowed else { throw SessionError.invalidTransition(state, next) }
         let previous = state
         state = next
-        if trigger == .legEnded || next == .arrived || next == .ended {
+        // Clear the timer and reroute record when guidance changes legs, arrives, or ends.
+        if trigger == .legEnded || trigger == .entranceReached || trigger == .exitReached
+            || trigger == .userInside || trigger == .userOutside || next == .arrived || next == .ended {
             deviationStartedAt = nil
             lastOutdoorSampleAt = nil
             attemptedDeviationReroute = false
@@ -865,6 +1003,10 @@ extension NavigationSession {
         fileprivate let activeRouteBlocked: Bool
         fileprivate let spanTravel: [Int: Bool]
         fileprivate let arrivalAwaitsDeparture: Bool
+
+        public var sessionID: UUID? { options.first?.tripID }
+        public var currentState: State { state }
+        public var eventHistory: [Event] { events }
     }
 
     public func checkpoint() -> Checkpoint? {
@@ -882,6 +1024,7 @@ extension NavigationSession {
         guard checkpoint.version == 1,
               [.planned, .started, .tracking, .deviated, .paused].contains(checkpoint.state),
               let baseline = checkpoint.options.first, baseline.role == .baseline,
+              checkpoint.sessionID == baseline.tripID,
               let active = checkpoint.routeHistory.last,
               active.instructions.indices.contains(checkpoint.stepIndex),
               checkpoint.options.contains(where: { $0.path.pathID == checkpoint.selectedPathID }),

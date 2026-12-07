@@ -128,7 +128,7 @@ public struct Alternatives: Sendable, Hashable {
     public let baselineLabels: [SearchLabel]
 }
 
-public enum Relaxation: Sendable, Hashable {
+public enum Relaxation: Sendable, Hashable, Codable {
     case stepFree, minWidth, both
 }
 

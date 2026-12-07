@@ -111,16 +111,15 @@ func weatherThresholdRanksOptionsForAnUnsetPreference(discomfort: Double) async 
 
 @MainActor
 @Test func restoringAPreviewKeepsTheTypedPreferenceAndStartsOnlyAfterGo() async throws {
-    let store = testTripStore()
-    defer { removeTestTripStore(store) }
+    let store = try testSessionArchive()
     let interpreter = PreferenceInterpreter { _ in Data(#"{"preset":"stay_indoors"}"#.utf8) }
-    let first = try preview(interpreter: interpreter, tripStore: store)
+    let first = try preview(interpreter: interpreter, archive: store)
     await first.plan()
     await first.interpretPreference("Stay indoors")
     await first.plan()
     let chosen = try #require(first.session?.selectedPathID)
 
-    let reopened = try TripModel(tripStore: store)
+    let reopened = try TripModel(archive: store)
     reopened.continueSavedTrip()
     #expect(reopened.screen == .route)
     #expect(reopened.session?.state == .planned)
@@ -130,15 +129,14 @@ func weatherThresholdRanksOptionsForAnUnsetPreference(discomfort: Double) async 
     #expect(reopened.canGo)
     #expect(!reopened.needsBackgroundLocation)
     reopened.backToHome()
-    #expect(try store.load() == nil)
+    #expect(try store.unfinished() == nil)
 }
 
 @MainActor
 @Test func continuingARestoredTripKeepsItsPreferenceAndManualProgress() async throws {
-    let store = testTripStore()
-    defer { removeTestTripStore(store) }
+    let store = try testSessionArchive()
     let interpreter = PreferenceInterpreter { _ in Data(#"{"preset":"stay_indoors","max_extra_minutes":5}"#.utf8) }
-    let first = try preview(interpreter: interpreter, tripStore: store)
+    let first = try preview(interpreter: interpreter, archive: store)
     await first.plan()
     await first.interpretPreference("Stay indoors, up to five extra minutes")
     await first.plan()
@@ -150,7 +148,7 @@ func weatherThresholdRanksOptionsForAnUnsetPreference(discomfort: Double) async 
     #expect(!first.isOutdoors)
     let preference = try #require(first.inputs.preference)
 
-    let reopened = try TripModel(tripStore: store)
+    let reopened = try TripModel(archive: store)
     #expect(reopened.savedTripDestination == first.inputs.destination?.name)
     #expect(reopened.session == nil)
     reopened.continueSavedTrip()
@@ -163,20 +161,19 @@ func weatherThresholdRanksOptionsForAnUnsetPreference(discomfort: Double) async 
 
     reopened.endTrip()
     #expect(reopened.inputs.preference == nil)
-    #expect(try store.load() == nil)
-    #expect(try TripModel(tripStore: store).savedTripDestination == nil)
+    #expect(try store.unfinished() == nil)
+    #expect(try TripModel(archive: store).savedTripDestination == nil)
 }
 
 @MainActor
 @Test func restoreDiscardsExpiredTripsAndWaitsForANewOutdoorFix() async throws {
-    let store = testTripStore()
-    defer { removeTestTripStore(store) }
-    let first = try preview(tripStore: store)
+    let store = try testSessionArchive()
+    let first = try preview(archive: store)
     await first.plan()
     first.go()
     let now = Date.now.addingTimeInterval(10)
     first.checkpointTrip(now: now.addingTimeInterval(-1))
-    let reopened = try TripModel(tripStore: store, now: now)
+    let reopened = try TripModel(archive: store, now: now)
     reopened.continueSavedTrip(now: now)
     #expect(reopened.session?.state == .started)
     #expect(reopened.isWaitingForGPS(at: now))
@@ -188,50 +185,46 @@ func weatherThresholdRanksOptionsForAnUnsetPreference(discomfort: Double) async 
     reopened.accept(LocationFix(point: point, accuracyM: 3, sampledAt: now), now: now)
     #expect(reopened.session?.state == .tracking)
 
-    let expired = try TripModel(tripStore: store, now: now.addingTimeInterval(2 * 60 * 60 + 1))
+    let expired = try TripModel(archive: store, now: now.addingTimeInterval(2 * 60 * 60 + 1))
     #expect(expired.savedTripDestination == nil)
-    #expect(try store.load() == nil)
+    #expect(try store.unfinished() == nil)
 }
 
 @MainActor
 @Test func continuingAfterAMapUpdateKeepsPreferenceAndAsksForANewStart() async throws {
-    let store = testTripStore()
-    defer { removeTestTripStore(store) }
-    let first = try preview(tripStore: store)
+    let store = try testSessionArchive()
+    let first = try preview(archive: store)
     first.setPreset(.balanced)
     await first.plan()
     first.go()
-    let stored = try store.load()
+    let stored = try store.unfinished()
     let snapshot = try #require(stored)
-    try store.save(SavedTrip(savedAt: snapshot.savedAt, packageVersion: "old", mapChecksum: "old",
-                             destination: snapshot.destination, origin: snapshot.origin, wheelchair: snapshot.wheelchair,
-                             preference: snapshot.preference, navigation: snapshot.navigation))
+    try store.save(SavedTrip(sessionID: snapshot.sessionID, savedAt: snapshot.savedAt, packageVersion: "old",
+                             mapChecksum: "old", destination: snapshot.destination, origin: snapshot.origin,
+                             wheelchair: snapshot.wheelchair, preference: snapshot.preference,
+                             navigation: snapshot.navigation, previewOptions: snapshot.previewOptions))
 
-    let reopened = try TripModel(tripStore: store)
+    let reopened = try TripModel(archive: store)
     reopened.continueSavedTrip()
     #expect(reopened.screen == .route)
     #expect(reopened.session == nil)
     #expect(reopened.inputs.start == nil)
     #expect(reopened.inputs.destination == first.inputs.destination)
     #expect(reopened.inputs.preference?.preset == .balanced)
-    #expect(try store.load() == nil)
+    #expect(try store.unfinished() == nil)
 }
 
 @MainActor
-private func testTripStore() -> TripCheckpointStore {
-    TripCheckpointStore(url: FileManager.default.temporaryDirectory.appending(path: "A2B-\(UUID())/active-trip.json"))
-}
-
-@MainActor
-private func removeTestTripStore(_ store: TripCheckpointStore) {
-    try? FileManager.default.removeItem(at: store.url.deletingLastPathComponent())
+private func testSessionArchive() throws -> SessionArchive {
+    try SessionArchive(inMemory: true)
 }
 
 @MainActor
 private func preview(weather: CampusWeather? = nil, interpreter: PreferenceInterpreter? = nil,
-                     tripStore: TripCheckpointStore? = nil) throws -> TripModel {
+                     archive: SessionArchive? = nil) throws -> TripModel {
+    let archive = try archive ?? SessionArchive(inMemory: true)
     let model = try TripModel(launch: LaunchOptions(arguments: ["--start", "276339.9,4685831.3"]),
-                              weather: weather, preferenceInterpreter: interpreter, tripStore: tripStore)
+                              weather: weather, preferenceInterpreter: interpreter, archive: archive)
     model.useCurrentLocation()
     let destination = try #require(model.searchResults(for: "Dow 2114", mode: .destination).first {
         if case .room(let room) = $0 { return room.number == "2114" }

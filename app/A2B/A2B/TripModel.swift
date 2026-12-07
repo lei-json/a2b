@@ -33,7 +33,7 @@ enum StartStatus: Equatable {
     case chosen
 }
 
-enum TripPlace: Hashable {
+enum TripPlace: Hashable, Codable {
     case room(Room)
     /// A building comes back from the resolver with no room, so the name has to be kept from the suggestion.
     case building(id: String, name: String)
@@ -46,21 +46,55 @@ enum TripPlace: Hashable {
     }
 }
 
-struct TripStart: Codable, Equatable {
+struct TripStart: Equatable, Codable {
     let endpoint: ResolvedEndpoint
     let name: String
 }
 
-struct TripInputs: Equatable {
+struct TripInputs: Equatable, Codable {
     var start: TripStart?
     var destination: TripPlace?
     var preference: Preference?
     var wheelchair = false
+
+    init(start: TripStart? = nil, destination: TripPlace? = nil, preference: Preference? = nil,
+         wheelchair: Bool = false) {
+        self.start = start
+        self.destination = destination
+        self.preference = preference
+        self.wheelchair = wheelchair
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case start, destination, preference, preset, wheelchair
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        start = try values.decodeIfPresent(TripStart.self, forKey: .start)
+        destination = try values.decodeIfPresent(TripPlace.self, forKey: .destination)
+        if let stored = try values.decodeIfPresent(Preference.self, forKey: .preference) {
+            preference = stored
+        } else if let preset = try values.decodeIfPresent(Preset.self, forKey: .preset) {
+            preference = Preference(preset: preset)
+        } else {
+            preference = nil
+        }
+        wheelchair = try values.decodeIfPresent(Bool.self, forKey: .wheelchair) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(start, forKey: .start)
+        try values.encodeIfPresent(destination, forKey: .destination)
+        try values.encodeIfPresent(preference, forKey: .preference)
+        try values.encode(wheelchair, forKey: .wheelchair)
+    }
 }
 
 struct TripMessage: Equatable {
-    enum Action {
-        case chooseLocation, arrive
+    enum Action: Equatable {
+        case chooseLocation, chooseDoor, arrive
     }
 
     let text: String
@@ -89,9 +123,9 @@ final class TripModel {
     /// Each building's doors, named as `suggestions` names them. The IDs are never shown.
     @ObservationIgnored let doors: [String: [(label: String, entranceID: String)]]
     @ObservationIgnored private let launch: LaunchOptions
+    @ObservationIgnored private let archive: SessionArchive
     @ObservationIgnored private let weather: CampusWeather?
     @ObservationIgnored private let preferenceInterpreter: PreferenceInterpreter?
-    @ObservationIgnored private let tripStore: TripCheckpointStore?
 
     private(set) var inputs = TripInputs()
     private(set) var options: [NavigationSession.RankedRoute] = []
@@ -124,8 +158,9 @@ final class TripModel {
     @ObservationIgnored private var walkLog: FileHandle?
 
     init(launch: LaunchOptions = LaunchOptions(), weather: CampusWeather? = nil,
-         preferenceInterpreter: PreferenceInterpreter? = nil, tripStore: TripCheckpointStore? = nil,
+         preferenceInterpreter: PreferenceInterpreter? = nil, archive: SessionArchive,
          now: Date = .now) throws {
+        // `get()` returns the checked map or throws the loading error back to the app.
         let graph = try MapGraph.bundled().get()
         let search = try RouteSearch.build(graph).get()
         let resolver = EndpointResolver(graph: graph, search: search)
@@ -135,22 +170,10 @@ final class TripModel {
         self.launch = launch
         self.weather = weather
         self.preferenceInterpreter = preferenceInterpreter
-        self.tripStore = tripStore
+        self.archive = archive
         edgesByID = Dictionary(uniqueKeysWithValues: graph.edges.map { ($0.edgeID, $0) })
         doors = Dictionary(grouping: resolver.entrances(), by: \.buildingID).mapValues { $0.map { ($0.label, $0.entranceID) } }
-        if let tripStore {
-            do {
-                if let candidate = try tripStore.load() {
-                    if candidate.isCurrent(at: now), candidate.destination.resolve(in: graph.directory) != nil {
-                        savedTrip = candidate
-                    } else {
-                        tripStore.discard()
-                    }
-                }
-            } catch {
-                tripStore.discard()
-            }
-        }
+        restoreSavedTrip(now: now)
     }
 
     // MARK: Derived state
@@ -173,6 +196,7 @@ final class TripModel {
     var canInterpretPreference: Bool { preferenceInterpreter != nil }
     var savedTripDestination: String? { savedTrip?.destination.resolve(in: graph.directory)?.name }
     var isOutdoors: Bool { session?.currentRouteLeg.mode == .outdoor }
+    // Allow background updates only during outdoor guidance that uses live phone GPS.
     var needsBackgroundLocation: Bool {
         launch.fixedStart == nil && isOutdoors && session?.positioningRuns == true
     }
@@ -192,8 +216,17 @@ final class TripModel {
         }
     }
 
+    var hasLaterOutdoorLeg: Bool {
+        guard let session else { return false }
+        let current = session.currentRouteLeg
+        return session.activeRoute.legs.contains {
+            $0.mode == .outdoor && !$0.instructions.isEmpty && $0.instructions.lowerBound >= current.instructions.upperBound
+        }
+    }
+
     var routeEndsOutdoors: Bool { session?.activeRoute.legs.last?.mode == .outdoor }
 
+    // Offer a room at the deadline even if GPS has sent no reading.
     func startStatus(at now: Date) -> StartStatus {
         startStatus == .finding && now >= findingDeadline ? .chooseRoom(nil) : startStatus
     }
@@ -267,6 +300,7 @@ final class TripModel {
 
     /// A resolved GPS start stays fixed until this is chosen again, so the routes on screen don't change while someone
     /// reads them.
+    // The first request can use a recent fix. A retry needs a reading taken after the request.
     func useCurrentLocation(now: Date = .now) {
         invalidatePreferenceRequest()
         let isRetry = if case .chooseRoom = startStatus(at: now) { true } else { false }
@@ -285,6 +319,7 @@ final class TripModel {
             }
         }
         inputs.start = nil
+        if let session { try? archive.remove(session.id) }
         discardSavedTrip()
         session = nil
         options = []
@@ -341,6 +376,7 @@ final class TripModel {
 
     func backToHome() {
         invalidatePreferenceRequest()
+        if let session { try? archive.remove(session.id) }
         discardSavedTrip()
         inputs.destination = nil
         inputs.preference = nil
@@ -473,6 +509,10 @@ final class TripModel {
         perform { try $0.advanceLeg(to: .indoor) }
     }
 
+    func goOutside() {
+        perform { try $0.advanceLeg(to: .outdoor) }
+    }
+
     func arrive() {
         perform { try $0.arrive(by: .userArrived) }
     }
@@ -491,6 +531,16 @@ final class TripModel {
         clearTrip()
     }
 
+    func persistGuidancePeriodically() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
+            if let session, [.started, .tracking, .deviated].contains(session.state) { persistTrip(now: .now) }
+        }
+    }
+
+    func persistForSuspension() { persistTrip(now: .now) }
+
     func clearMessage() {
         message = nil
     }
@@ -508,7 +558,7 @@ final class TripModel {
         let preference = savedTrip.preference.flatMap { $0.scope == .thisTrip && !$0.isExpired(at: now) ? $0 : nil }
         inputs = TripInputs(destination: destination, preference: preference, wheelchair: savedTrip.wheelchair)
         guard savedTrip.matches(graph) else {
-            tripStore?.discard()
+            try? archive.remove(savedTrip.sessionID)
             startStatus = .unchosen
             requestPlan()
             planMessage = "The map was updated. Choose a starting point to plan again."
@@ -516,6 +566,7 @@ final class TripModel {
         }
         guard let restored = NavigationSession.restore(savedTrip.navigation),
               restored.activeRoute.packageChecksum == graph.checksum else {
+            try? archive.remove(savedTrip.sessionID)
             clearTrip()
             return
         }
@@ -540,19 +591,37 @@ final class TripModel {
     }
 
     func discardSavedTrip() {
+        if let savedTrip { try? archive.remove(savedTrip.sessionID) }
         savedTrip = nil
-        tripStore?.discard()
     }
 
     func checkpointTrip(now: Date = .now) {
         persistTrip(now: now)
     }
 
+    private func restoreSavedTrip(now: Date) {
+        do {
+            guard let candidate = try archive.unfinished() else { return }
+            guard candidate.isCurrent(at: now), candidate.destination.resolve(in: graph.directory) != nil else {
+                try archive.remove(candidate.sessionID)
+                return
+            }
+            savedTrip = candidate
+        } catch {
+            savedTrip = nil
+        }
+    }
+
     private func persistTrip(now: Date) {
-        guard let tripStore, let session else { return }
+        guard let session else { return }
         if session.state == .arrived || session.state == .ended {
-            tripStore.discard()
-            lastCheckpointAt = nil
+            do {
+                try archive.finish(session, inputs: inputs, mapPackageVersion: graph.packageVersion,
+                                   mapChecksum: graph.checksum, at: now)
+                lastCheckpointAt = now
+            } catch {
+                showNotice("This trip could not be saved.")
+            }
             return
         }
         if session.state == .planned && isPlanning { return }
@@ -560,21 +629,22 @@ final class TripModel {
         let preview = session.state == .planned ? options.map {
             SavedTrip.PreviewOption(pathID: $0.route.path.pathID, explanation: $0.explanation)
         } : nil
-        let trip = SavedTrip(savedAt: now, packageVersion: graph.packageVersion, mapChecksum: graph.checksum,
+        let trip = SavedTrip(sessionID: session.id, savedAt: now, packageVersion: graph.packageVersion,
+                             mapChecksum: graph.checksum,
                              destination: .init(place), origin: inputs.start, wheelchair: session.constraints.stepFree,
                              preference: inputs.preference, navigation: checkpoint, previewOptions: preview)
         do {
-            try tripStore.save(trip)
+            try archive.save(trip, at: now)
             lastCheckpointAt = now
         } catch {
             showNotice("This trip could not be saved.")
-            lastCheckpointAt = now
         }
     }
 
     private func clearTrip() {
         invalidatePreferenceRequest()
-        discardSavedTrip()
+        if let savedTrip { try? archive.remove(savedTrip.sessionID) }
+        savedTrip = nil
         lastCheckpointAt = nil
         oldestResumeFix = nil
         inputs = TripInputs()
@@ -614,7 +684,8 @@ final class TripModel {
         guard var current = session, [.started, .tracking, .deviated].contains(current.state) else { return }
         let stepIsOutdoor = current.currentRouteLeg.mode == .outdoor
         let legIsOutdoor = if case .outdoor = current.leg { true } else { false }
-        guard stepIsOutdoor != legIsOutdoor, (try? current.advanceLeg(to: stepIsOutdoor ? .outdoor : .indoor)) != nil else { return }
+        guard stepIsOutdoor != legIsOutdoor,
+              (try? current.followRouteLeg(to: stepIsOutdoor ? .outdoor : .indoor)) != nil else { return }
         session = current
     }
 
@@ -716,6 +787,7 @@ final class TripModel {
         }
     }
 
+    // An unusable reading clears the saved fix and interrupts the deviation check.
     func acceptReading(_ reading: LocationReading, now: Date = .now) {
         switch reading {
         case .fix(let fix):
@@ -751,14 +823,16 @@ final class TripModel {
         updateOutdoorGuidance(from: fix, now: now)
     }
 
+    // Update a copy of the trip and save it so the screen can show the new step or route.
     private func updateOutdoorGuidance(from fix: LocationFix?, now: Date) {
-        guard var current = session, current.positioningRuns else { return }
+        guard var current = session, [.started, .tracking, .deviated].contains(current.state) else { return }
         let previous = current
         do {
             let result = try current.receive(fix, receivedAt: now, resolver: resolver)
             session = current
             keepLegInStep()
             if let result { presentReroute(result) }
+            if let fix, let session, isOutdoors { suggestDifferentDoor(near: fix, session: session) }
             if let session, session.state != previous.state || session.stepIndex != previous.stepIndex
                 || session.activeRoute.routeID != previous.activeRoute.routeID
                 || lastCheckpointAt.map({ now.timeIntervalSince($0) >= 10 }) == true {
@@ -769,6 +843,26 @@ final class TripModel {
         }
     }
 
+    private func suggestDifferentDoor(near fix: LocationFix, session: NavigationSession) {
+        guard message == nil, fix.isAccurate, session.currentRouteLeg.mode == .outdoor,
+              let buildingID = session.destination.room?.buildingID ?? session.destination.endpoint.building,
+              let selected = selectedEntranceID(in: session),
+              resolver.nearbyEntrance(to: fix.point, in: buildingID, excluding: selected, within: 12) != nil else { return }
+        message = TripMessage(text: "Did you go in a different door?", action: .chooseDoor)
+    }
+
+    private func selectedEntranceID(in session: NavigationSession) -> String? {
+        let current = session.currentRouteLeg
+        guard let indoor = session.activeRoute.legs.first(where: {
+            $0.mode == .indoor && !$0.instructions.isEmpty && $0.instructions.lowerBound >= current.instructions.upperBound
+        }) else { return nil }
+        return indoor.edgeOccurrences.lazy.compactMap { occurrence in
+            let half = session.activeRoute.path.halfEdges[occurrence]
+            return self.edgesByID[half.edgeID].flatMap { $0.transitionType == .entrance ? $0.refID : nil }
+        }.first
+    }
+
+    // Save a usable GPS start for planning. Otherwise, offer room selection.
     private func updateLocationStart(from fix: LocationFix) {
         switch resolver.resolve(fix: fix, constraints: Constraints(stepFree: inputs.wheelchair)) {
         case .resolved(let endpoint):

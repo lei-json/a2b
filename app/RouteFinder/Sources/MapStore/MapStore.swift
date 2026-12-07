@@ -19,6 +19,7 @@ public func loadPackage(at url: URL) -> Result<MapGraph, MapStoreError> {
     Result { () throws(MapStoreError) -> MapGraph in
         let db = try openReadOnly(url)
         defer { sqlite3_close(db) }
+        // Read the manifest first so a newer format or wrong checksum stops loading before routing can use the map.
         let manifest: [String: String] = Dictionary(try rows(db, "SELECT key, value FROM manifest WHERE typeof(value) = 'text'") {
             row throws(MapStoreError) in
             // Use the SQLite byte length so an embedded zero byte cannot hide the rest of a value.
@@ -60,6 +61,7 @@ public func loadPackage(at url: URL) -> Result<MapGraph, MapStoreError> {
         // Every NOT NULL column is read as required: a NULL or an unknown value refuses the package rather than
         // becoming 0, "" or nil and routing on it.
         let graph = MapGraph(
+            // Keep the points and connections in memory so routing can use them after SQLite closes.
             nodes: try rows(db, "SELECT node_id, kind, floor_id, level, x, y, ref_id FROM nodes ORDER BY node_id") {
                 row throws(MapStoreError) in
                 Node(nodeID: try row.int(0), kind: try row.value(1), floorID: row.optionalString(2),
@@ -110,9 +112,11 @@ public func loadPackage(at url: URL) -> Result<MapGraph, MapStoreError> {
                 aliases: try rows(db, "SELECT alias_key, room_id FROM aliases ORDER BY alias_key, room_id") {
                     row throws(MapStoreError) in
                     RoomAlias(key: try row.string(0), roomID: try row.string(1))
+                // Carry the version with the graph so callers can read it after the file closes.
                 }), crs: crs, packageVersion: packageVersion)
 
         // Each array has one element per stored row, so there is no need to query the tables again.
+        // Use the rows already in memory to check that the counts describe this package.
         for (key, actual) in [("node_count", graph.nodes.count), ("edge_count", graph.edges.count),
                               ("room_count", graph.directory.rooms.count)] {
             guard let recorded = manifest[key], recorded.utf8.allSatisfy({ (48...57).contains($0) }) else {
@@ -138,6 +142,7 @@ public func packageChecksum(at url: URL) -> Result<String, MapStoreError> {
 
 /// Every table in fixed order, every row in primary-key order, every value with a type tag and big-endian width, so
 /// Python and Swift hash the same bytes.
+// Match Python’s table order, row order, and byte format so both languages get the same checksum.
 func checksumV1(_ db: OpaquePointer) throws(MapStoreError) -> String {
     var hasher = SHA256()
     for table in checksumTables {
@@ -176,6 +181,7 @@ func bigEndian<T: FixedWidthInteger>(_ value: T) -> [UInt8] {
     withUnsafeBytes(of: value.bigEndian, Array.init)
 }
 
+// Read-only access protects the shipped file. `&db` lets SQLite fill in the connection.
 func openReadOnly(_ url: URL) throws(MapStoreError) -> OpaquePointer {
     guard FileManager.default.fileExists(atPath: url.path) else { throw .missing }
     var db: OpaquePointer?
