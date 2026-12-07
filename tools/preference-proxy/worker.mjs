@@ -29,7 +29,6 @@ const providers = {
 };
 
 const maxAttempts = 4;
-const upstreamBudgetMs = 3_500;
 const cooldownBaseMs = 30_000;
 const cooldownMaxMs = 300_000;
 const presets = contract.schema.properties.preset.enum.filter(value => value !== null);
@@ -116,16 +115,31 @@ async function reportAttempt(router, id, success) {
     }).catch(() => {});
 }
 
-async function callProvider(provider, text, current, upstream, timeoutMs) {
+function safeErrorDetails(error) {
+    const details = [];
+    let current = error;
+    for (let depth = 0; current && depth < 3; depth += 1) {
+        const name = current instanceof Error ? current.name : "UnknownError";
+        const rawMessage = current instanceof Error ? current.message : String(current);
+        const message = rawMessage
+            .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+            .replace(/\b(?:sk|csk|gsk)[-_][A-Za-z0-9_-]{8,}\b/gi, "[redacted]")
+            .slice(0, 240);
+        const rawCode = current && typeof current === "object" ? current.code : undefined;
+        const code = typeof rawCode === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(rawCode) ? rawCode : undefined;
+        details.push({ name: String(name).slice(0, 80), message, ...(code ? { code } : {}) });
+        current = current instanceof Error ? current.cause : undefined;
+    }
+    return details;
+}
+
+async function callProvider(provider, text, current, upstream) {
     const adapter = provider.provider;
     let response;
-    let signal;
     try {
-        signal = AbortSignal.timeout(timeoutMs);
         response = await upstream(adapter.endpoint, {
             method: "POST",
             redirect: "error",
-            signal,
             headers: {
                 Authorization: `Bearer ${provider.key}`,
                 "Content-Type": "application/json",
@@ -134,9 +148,7 @@ async function callProvider(provider, text, current, upstream, timeoutMs) {
             body: JSON.stringify(requestBody(provider.model, text, current, adapter)),
         });
     } catch (error) {
-        const reason = signal?.aborted ? "upstream_timeout"
-            : error instanceof Error ? `request_failed_${error.name}` : "request_failed";
-        throw new Error(reason);
+        throw new Error("request_failed", { cause: error });
     }
     if (!response.ok) throw new Error(`upstream_status_${response.status}`);
     let envelope;
@@ -169,17 +181,23 @@ export async function handlePreference(request, env, upstream = fetch) {
     const current = currentPreference(input.current);
     const candidates = await orderedPool(env.PROVIDER_ROUTER.get(env.PROVIDER_ROUTER.idFromName("preference")), pool);
     const attempts = candidates.slice(0, maxAttempts);
-    const attemptTimeoutMs = Math.floor(upstreamBudgetMs / attempts.length);
 
     for (const candidate of attempts) {
         try {
-            const reply = await callProvider(candidate, text, current, upstream, attemptTimeoutMs);
+            const reply = await callProvider(candidate, text, current, upstream);
             await reportAttempt(env.PROVIDER_ROUTER.get(env.PROVIDER_ROUTER.idFromName("preference")), candidate.id, true);
             console.info(JSON.stringify({ event: "preference_provider_result", provider: candidate.providerName, model: candidate.model, outcome: "success" }));
             return Response.json(reply, { headers: { "Cache-Control": "no-store" } });
         } catch (error) {
             await reportAttempt(env.PROVIDER_ROUTER.get(env.PROVIDER_ROUTER.idFromName("preference")), candidate.id, false);
-            console.info(JSON.stringify({ event: "preference_provider_result", provider: candidate.providerName, model: candidate.model, outcome: "failure", reason: error instanceof Error ? error.message : "unknown" }));
+            console.info(JSON.stringify({
+                event: "preference_provider_result",
+                provider: candidate.providerName,
+                model: candidate.model,
+                outcome: "failure",
+                reason: error instanceof Error ? error.message : "unknown",
+                ...(error instanceof Error && error.cause ? { upstreamError: safeErrorDetails(error.cause) } : {}),
+            }));
         }
     }
     return new Response(null, { status: 502 });

@@ -21,6 +21,7 @@ import Testing
     #expect(request.contentType == "application/json")
     #expect(request.promptVersion == String(PreferenceRequest.promptVersion))
     #expect(request.authorization == nil)
+    #expect(request.timeoutInterval == .greatestFiniteMagnitude)
 
     let body = try #require(request.body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
     let fields = try #require(body["current"] as? [String: Any])
@@ -54,6 +55,7 @@ private struct CapturedPreferenceRequest: Sendable {
     let contentType: String?
     let promptVersion: String?
     let authorization: String?
+    let timeoutInterval: TimeInterval
     let body: Data?
 }
 
@@ -71,6 +73,7 @@ private final class PreferenceProxyTestCapture: @unchecked Sendable {
             contentType: request.value(forHTTPHeaderField: "Content-Type"),
             promptVersion: request.value(forHTTPHeaderField: "X-A2B-Prompt-Version"),
             authorization: request.value(forHTTPHeaderField: "Authorization"),
+            timeoutInterval: request.timeoutInterval,
             body: Self.bodyData(in: request)
         )
     }
