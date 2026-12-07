@@ -5,10 +5,10 @@ import FoundationNetworking
 @testable import RouteFinder
 import Testing
 
-@Test func preferenceProxyPostsOnlyTheInputAndRankingFields() async throws {
+@Test func preferenceProxyAppendsInterpretToTheBaseURLAndPostsOnlyTheInputAndRankingFields() async throws {
     let session = proxyTestSession()
     defer { session.invalidateAndCancel() }
-    let url = try #require(URL(string: "https://a2b.example/interpret"))
+    let url = try #require(URL(string: "https://a2b.example"))
     let interpreter = try #require(PreferenceInterpreter(proxyURL: url, session: session))
     let current = Preference(preset: .balanced, maxExtraMinutes: 5, rawText: "private earlier input")
 
@@ -21,7 +21,7 @@ import Testing
     #expect(request.contentType == "application/json")
     #expect(request.promptVersion == String(PreferenceRequest.promptVersion))
     #expect(request.authorization == nil)
-    #expect(request.timeoutInterval == PreferenceProxySession.requestTimeout)
+    #expect(request.timeoutInterval == 20)
 
     let body = try #require(request.body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
     let fields = try #require(body["current"] as? [String: Any])
