@@ -133,8 +133,10 @@ async function callProvider(provider, text, current, upstream, timeoutMs) {
             },
             body: JSON.stringify(requestBody(provider.model, text, current, adapter)),
         });
-    } catch {
-        throw new Error(signal?.aborted ? "upstream_timeout" : "request_failed");
+    } catch (error) {
+        const reason = signal?.aborted ? "upstream_timeout"
+            : error instanceof Error ? `request_failed_${error.name}` : "request_failed";
+        throw new Error(reason);
     }
     if (!response.ok) throw new Error(`upstream_status_${response.status}`);
     let envelope;
