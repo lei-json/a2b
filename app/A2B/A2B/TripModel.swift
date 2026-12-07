@@ -54,8 +54,42 @@ struct TripStart: Equatable, Codable {
 struct TripInputs: Equatable, Codable {
     var start: TripStart?
     var destination: TripPlace?
-    var preset = Preset.fastest
+    var preference: Preference?
     var wheelchair = false
+
+    init(start: TripStart? = nil, destination: TripPlace? = nil, preference: Preference? = nil,
+         wheelchair: Bool = false) {
+        self.start = start
+        self.destination = destination
+        self.preference = preference
+        self.wheelchair = wheelchair
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case start, destination, preference, preset, wheelchair
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        start = try values.decodeIfPresent(TripStart.self, forKey: .start)
+        destination = try values.decodeIfPresent(TripPlace.self, forKey: .destination)
+        if let stored = try values.decodeIfPresent(Preference.self, forKey: .preference) {
+            preference = stored
+        } else if let preset = try values.decodeIfPresent(Preset.self, forKey: .preset) {
+            preference = Preference(preset: preset)
+        } else {
+            preference = nil
+        }
+        wheelchair = try values.decodeIfPresent(Bool.self, forKey: .wheelchair) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(start, forKey: .start)
+        try values.encodeIfPresent(destination, forKey: .destination)
+        try values.encodeIfPresent(preference, forKey: .preference)
+        try values.encode(wheelchair, forKey: .wheelchair)
+    }
 }
 
 struct TripMessage: Equatable {
@@ -90,6 +124,8 @@ final class TripModel {
     @ObservationIgnored let doors: [String: [(label: String, entranceID: String)]]
     @ObservationIgnored private let launch: LaunchOptions
     @ObservationIgnored private let archive: SessionArchive
+    @ObservationIgnored private let weather: CampusWeather?
+    @ObservationIgnored private let preferenceInterpreter: PreferenceInterpreter?
 
     private(set) var inputs = TripInputs()
     private(set) var options: [NavigationSession.RankedRoute] = []
@@ -105,11 +141,15 @@ final class TripModel {
     private(set) var planMessage: String?
     private(set) var planRequest = 0
     private var settledRequest = 0
-    private(set) var showingResumePrompt = false
-    @ObservationIgnored private var pendingRestore: (session: NavigationSession, inputs: TripInputs, savedAt: Date)?
+    private var preferenceRequest: UUID?
+    private(set) var preferenceMessage: String?
+    private var savedTrip: SavedTrip?
+    @ObservationIgnored private var lastCheckpointAt: Date?
+    @ObservationIgnored private var oldestResumeFix: Date?
 
     /// What the current session was planned from, so a failed replan puts back whichever input changed.
     @ObservationIgnored private var plannedInputs: TripInputs?
+    @ObservationIgnored private var hasManualRouteSelection = false
     // Core Location can deliver a cached sample after a retry. Wait for a sample newer than the request.
     @ObservationIgnored private var retryAfter: Date?
     @ObservationIgnored private var locationUnusable = false
@@ -117,7 +157,9 @@ final class TripModel {
     @ObservationIgnored private var locationLoop: Task<Void, Never>?
     @ObservationIgnored private var walkLog: FileHandle?
 
-    init(launch: LaunchOptions = LaunchOptions()) throws {
+    init(launch: LaunchOptions = LaunchOptions(), weather: CampusWeather? = nil,
+         preferenceInterpreter: PreferenceInterpreter? = nil, archive: SessionArchive,
+         now: Date = .now) throws {
         // `get()` returns the checked map or throws the loading error back to the app.
         let graph = try MapGraph.bundled().get()
         let search = try RouteSearch.build(graph).get()
@@ -126,11 +168,12 @@ final class TripModel {
         self.search = search
         self.resolver = resolver
         self.launch = launch
-        let archive = try SessionArchive()
+        self.weather = weather
+        self.preferenceInterpreter = preferenceInterpreter
         self.archive = archive
         edgesByID = Dictionary(uniqueKeysWithValues: graph.edges.map { ($0.edgeID, $0) })
         doors = Dictionary(grouping: resolver.entrances(), by: \.buildingID).mapValues { $0.map { ($0.label, $0.entranceID) } }
-        restoreUnfinishedSession()
+        restoreSavedTrip(now: now)
     }
 
     // MARK: Derived state
@@ -149,6 +192,9 @@ final class TripModel {
 
     var isPlanning: Bool { settledRequest != planRequest }
     var canGo: Bool { !isPlanning && session?.state == .planned }
+    var isInterpretingPreference: Bool { preferenceRequest != nil }
+    var canInterpretPreference: Bool { preferenceInterpreter != nil }
+    var savedTripDestination: String? { savedTrip?.destination.resolve(in: graph.directory)?.name }
     var isOutdoors: Bool { session?.currentRouteLeg.mode == .outdoor }
     // Allow background updates only during outdoor guidance that uses live phone GPS.
     var needsBackgroundLocation: Bool {
@@ -236,6 +282,7 @@ final class TripModel {
         case .entrance: nil
         }
         guard let place, place != inputs.destination else { return }
+        invalidatePreferenceRequest()
         inputs.destination = place
         requestPlan()
     }
@@ -245,6 +292,7 @@ final class TripModel {
             planMessage = UnresolvedReason.roomLocationUnavailable.message
             return
         }
+        invalidatePreferenceRequest()
         startStatus = .chosen
         inputs.start = TripStart(endpoint: endpoint, name: "Room \(room.number)")
         requestPlan()
@@ -254,6 +302,7 @@ final class TripModel {
     /// reads them.
     // The first request can use a recent fix. A retry needs a reading taken after the request.
     func useCurrentLocation(now: Date = .now) {
+        invalidatePreferenceRequest()
         let isRetry = if case .chooseRoom = startStatus(at: now) { true } else { false }
         retryAfter = isRetry ? now : nil
         startStatus = .finding
@@ -270,6 +319,8 @@ final class TripModel {
             }
         }
         inputs.start = nil
+        if let session { try? archive.remove(session.id) }
+        discardSavedTrip()
         session = nil
         options = []
         plannedInputs = nil
@@ -278,14 +329,42 @@ final class TripModel {
 
     /// Back to "Where are you starting?", for someone who tapped indoors or outdoors by mistake.
     func chooseStartAgain() {
+        invalidatePreferenceRequest()
         inputs.start = nil
         startStatus = .unchosen
     }
 
     func setPreset(_ preset: Preset) {
-        guard preset != inputs.preset else { return }
-        inputs.preset = preset
+        invalidatePreferenceRequest()
+        let preference = Preference(preset: preset)
+        guard preference != inputs.preference else { return }
+        inputs.preference = preference
         requestPlan()
+    }
+
+    func interpretPreference(_ text: String) async {
+        guard let preferenceInterpreter, screen == .route,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let request = UUID()
+        preferenceRequest = request
+        preferenceMessage = nil
+        let preference = await preferenceInterpreter.interpret(text, current: inputs.preference)
+        guard preferenceRequest == request else { return }
+        preferenceRequest = nil
+        guard !Task.isCancelled, screen == .route else { return }
+        guard let preference else {
+            preferenceMessage = "Preference unchanged. You can use the preset buttons."
+            return
+        }
+        preferenceMessage = "Preference applied for this trip."
+        guard preference != inputs.preference else { return }
+        inputs.preference = preference
+        requestPlan()
+    }
+
+    private func invalidatePreferenceRequest() {
+        preferenceRequest = nil
+        preferenceMessage = nil
     }
 
     /// Sets `stepFree` only, not `minWidthM`. Only offered before Go, because the session can't add the rule later.
@@ -296,12 +375,16 @@ final class TripModel {
     }
 
     func backToHome() {
+        invalidatePreferenceRequest()
+        if let session { try? archive.remove(session.id) }
+        discardSavedTrip()
         inputs.destination = nil
+        inputs.preference = nil
         session = nil
         options = []
         plannedInputs = nil
-        planMessage = nil
-        message = nil
+        hasManualRouteSelection = false
+        requestPlan()
         settledRequest = planRequest
     }
 
@@ -313,17 +396,62 @@ final class TripModel {
 
     // MARK: Planning
 
+    func refreshWeather() async {
+        _ = await weather?.reading()
+    }
+
     /// Runs from `.task(id: planRequest)`. Reverting after a failure doesn't bump the ID, so a rollback can't start a new plan.
     func plan() async {
         let request = planRequest
-        guard settledRequest != request else { return }
+        guard settledRequest != request, !Task.isCancelled else { return }
         let requested = inputs
         guard let place = requested.destination, let start = requested.start else {
             settledRequest = request
             return
         }
-        let constraints = Constraints(stepFree: requested.wheelchair)
-        // The right door depends on the start and the wheelchair setting, so a building is resolved again on every plan.
+        let preview: NavigationSession
+        if let session, session.state == .planned, let plannedInputs,
+           plannedInputs.start == start, plannedInputs.destination == place,
+           plannedInputs.wheelchair == requested.wheelchair {
+            preview = session
+        } else {
+            guard let baseline = baseline(from: start, to: place, wheelchair: requested.wheelchair,
+                                          request: request) else { return }
+            preview = baseline
+            session = baseline
+            options = [NavigationSession.RankedRoute(route: baseline.activeRoute,
+                                                    explanation: RouteCandidate.loneBaselineExplanation())]
+            hasManualRouteSelection = false
+        }
+        plannedInputs = requested
+        let preference = requested.preference
+        let context: WeatherContext?
+        if preference == nil {
+            // Weather can add options while the existing baseline is already available to start.
+            settledRequest = request
+            persistTrip(now: .now)
+            context = await weather?.reading()
+        } else if let preference, !EffectiveWeights(preference: preference).baselineOnly {
+            context = await weather?.cachedReading()
+        } else {
+            context = nil
+        }
+        guard !Task.isCancelled, request == planRequest, session?.state == .planned else { return }
+        let ranking = await preview.rankPreview(preference: preference, weather: context, search: search)
+        guard !Task.isCancelled, request == planRequest, var current = session,
+              current.state == .planned, current.id == preview.id else { return }
+        let previousSelection = current.selectedPathID
+        options = current.applyPreview(ranking, search: search, now: .now, preservingSelection: hasManualRouteSelection)
+        hasManualRouteSelection = hasManualRouteSelection && current.selectedPathID == previousSelection
+        session = current
+        settledRequest = request
+        persistTrip(now: .now)
+    }
+
+    private func baseline(from start: TripStart, to place: TripPlace, wheelchair: Bool,
+                          request: Int) -> NavigationSession? {
+        let constraints = Constraints(stepFree: wheelchair)
+        // The right door depends on the start and wheelchair setting.
         let resolution = switch place {
         case .room(let room): resolver.resolve(roomID: room.roomID)
         case .building(let id, _): resolver.resolve(buildingID: id, from: start.endpoint.endpoint, constraints: constraints)
@@ -331,24 +459,22 @@ final class TripModel {
         let destination: ResolvedEndpoint
         switch resolution {
         case .resolved(let endpoint): destination = endpoint
-        case .alreadyThere: return settlePlan(request, failure: "You're already here")
-        case .unresolved(let reason): return settlePlan(request, failure: reason.appMessage)
-        default: return settlePlan(request, failure: "We couldn't find that place on the map.")
+        case .alreadyThere:
+            settlePlan(request, failure: "You're already here")
+            return nil
+        case .unresolved(let reason):
+            settlePlan(request, failure: reason.appMessage)
+            return nil
+        default:
+            settlePlan(request, failure: "We couldn't find that place on the map.")
+            return nil
         }
-        let planned = await NavigationSession.planTrip(
-            origin: start.endpoint, destination: destination, constraints: constraints,
-            preference: Preference(preset: requested.preset), positioning: Self.positioning, search: search, now: .now)
-        // A cancelled plan still returns a baseline-only result, which must not replace what is on screen.
-        guard !Task.isCancelled, request == planRequest, session?.state ?? .planned == .planned else { return }
-        switch planned {
-        case .success(let trip):
-            session = trip.session
-            options = trip.options
-            plannedInputs = requested
-            settledRequest = request
-            persistSession()
+        switch NavigationSession.plan(origin: start.endpoint, destination: destination, constraints: constraints,
+                                      positioning: Self.positioning, search: search, now: .now) {
+        case .success(let session): return session
         case .failure(let failure):
             settlePlan(request, failure: failure.message)
+            return nil
         }
     }
 
@@ -360,13 +486,16 @@ final class TripModel {
     }
 
     func selectOption(_ pathID: String) {
-        perform { try $0.selectOption(pathID) }
+        if perform({ try $0.selectOption(pathID) }) != nil {
+            hasManualRouteSelection = true
+        }
     }
 
     // MARK: Guidance
 
     func go() {
         guard canGo, perform({ try $0.start() }) != nil else { return }
+        invalidatePreferenceRequest()
         // Indoors the start step is the room the user just said they're in, so its "I'm near" would ask them to confirm
         // it again. Outdoors GPS moves past it on the first good fix.
         if session?.currentInstruction.kind == .start, !isOutdoors { perform { try $0.advanceStep() } }
@@ -402,102 +531,133 @@ final class TripModel {
         clearTrip()
     }
 
-    func continueSavedTrip() {
-        showingResumePrompt = false
-        guard var pendingRestore else { return }
-        guard Date.now.timeIntervalSince(pendingRestore.savedAt) <= 2 * 60 * 60 else {
-            try? archive.expire(&pendingRestore.session, inputs: pendingRestore.inputs,
-                                mapPackageVersion: graph.packageVersion ?? graph.checksum)
-            self.pendingRestore = nil
-            return
-        }
-        applyRestore(pendingRestore.session, inputs: pendingRestore.inputs)
-        self.pendingRestore = nil
-    }
-
-    func discardSavedTrip() {
-        showingResumePrompt = false
-        guard var pendingRestore else { return }
-        try? archive.discard(&pendingRestore.session, inputs: pendingRestore.inputs,
-                             mapPackageVersion: graph.packageVersion ?? graph.checksum)
-        self.pendingRestore = nil
-    }
-
     func persistGuidancePeriodically() async {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled else { return }
-            if let session, [.started, .tracking, .deviated].contains(session.state) { persistSession() }
+            if let session, [.started, .tracking, .deviated].contains(session.state) { persistTrip(now: .now) }
         }
     }
 
-    func persistForSuspension() { persistSession() }
+    func persistForSuspension() { persistTrip(now: .now) }
 
     func clearMessage() {
         message = nil
     }
 
+    // MARK: Trip restore
+
+    func continueSavedTrip(now: Date = .now) {
+        guard let savedTrip else { return }
+        guard savedTrip.isCurrent(at: now),
+              let destination = savedTrip.destination.resolve(in: graph.directory) else {
+            discardSavedTrip()
+            return
+        }
+        self.savedTrip = nil
+        let preference = savedTrip.preference.flatMap { $0.scope == .thisTrip && !$0.isExpired(at: now) ? $0 : nil }
+        inputs = TripInputs(destination: destination, preference: preference, wheelchair: savedTrip.wheelchair)
+        guard savedTrip.matches(graph) else {
+            try? archive.remove(savedTrip.sessionID)
+            startStatus = .unchosen
+            requestPlan()
+            planMessage = "The map was updated. Choose a starting point to plan again."
+            return
+        }
+        guard let restored = NavigationSession.restore(savedTrip.navigation),
+              restored.activeRoute.packageChecksum == graph.checksum else {
+            try? archive.remove(savedTrip.sessionID)
+            clearTrip()
+            return
+        }
+        inputs.start = savedTrip.origin
+        session = restored
+        startStatus = .chosen
+        plannedInputs = inputs
+        settledRequest = planRequest
+        if restored.state == .planned {
+            let routes = restored.options
+            let savedOptions = savedTrip.previewOptions?.compactMap { option in
+                routes.first { $0.path.pathID == option.pathID }.map {
+                    NavigationSession.RankedRoute(route: $0, explanation: option.explanation)
+                }
+            } ?? []
+            options = savedOptions.isEmpty ? routes.map { NavigationSession.RankedRoute(route: $0, explanation: nil) }
+                : savedOptions
+        }
+        latestFix = nil
+        oldestResumeFix = restored.state == .planned ? nil : now
+        persistTrip(now: now)
+    }
+
+    func discardSavedTrip() {
+        if let savedTrip { try? archive.remove(savedTrip.sessionID) }
+        savedTrip = nil
+    }
+
+    func checkpointTrip(now: Date = .now) {
+        persistTrip(now: now)
+    }
+
+    private func restoreSavedTrip(now: Date) {
+        do {
+            guard let candidate = try archive.unfinished() else { return }
+            guard candidate.isCurrent(at: now), candidate.destination.resolve(in: graph.directory) != nil else {
+                try archive.remove(candidate.sessionID)
+                return
+            }
+            savedTrip = candidate
+        } catch {
+            savedTrip = nil
+        }
+    }
+
+    private func persistTrip(now: Date) {
+        guard let session else { return }
+        if session.state == .arrived || session.state == .ended {
+            do {
+                try archive.finish(session, inputs: inputs, mapPackageVersion: graph.packageVersion,
+                                   mapChecksum: graph.checksum, at: now)
+                lastCheckpointAt = now
+            } catch {
+                showNotice("This trip could not be saved.")
+            }
+            return
+        }
+        if session.state == .planned && isPlanning { return }
+        guard let place = inputs.destination, let checkpoint = session.checkpoint() else { return }
+        let preview = session.state == .planned ? options.map {
+            SavedTrip.PreviewOption(pathID: $0.route.path.pathID, explanation: $0.explanation)
+        } : nil
+        let trip = SavedTrip(sessionID: session.id, savedAt: now, packageVersion: graph.packageVersion,
+                             mapChecksum: graph.checksum,
+                             destination: .init(place), origin: inputs.start, wheelchair: session.constraints.stepFree,
+                             preference: inputs.preference, navigation: checkpoint, previewOptions: preview)
+        do {
+            try archive.save(trip, at: now)
+            lastCheckpointAt = now
+        } catch {
+            showNotice("This trip could not be saved.")
+        }
+    }
+
     private func clearTrip() {
+        invalidatePreferenceRequest()
+        if let savedTrip { try? archive.remove(savedTrip.sessionID) }
+        savedTrip = nil
+        lastCheckpointAt = nil
+        oldestResumeFix = nil
         inputs = TripInputs()
         session = nil
         options = []
         plannedInputs = nil
+        hasManualRouteSelection = false
         notice = nil
         message = nil
         planMessage = nil
         settledRequest = planRequest
         // The next trip can start somewhere else, so it asks indoors or outdoors again.
         startStatus = .unchosen
-    }
-
-    private func restoreUnfinishedSession() {
-        guard let (savedSessionValue, savedInputs, savedAt, savedMapVersion) = try? archive.unfinished() else { return }
-        var savedSession = savedSessionValue
-        let age = Date.now.timeIntervalSince(savedAt)
-        guard age <= 2 * 60 * 60 else {
-            try? archive.expire(&savedSession, inputs: savedInputs, mapPackageVersion: savedMapVersion)
-            return
-        }
-        if savedMapVersion != (graph.packageVersion ?? graph.checksum) {
-            try? archive.remove(savedSession.id)
-            var replannedInputs = savedInputs
-            if let start = savedInputs.start {
-                let refreshedStart: ResolvedEndpoint
-                if let room = start.endpoint.room, case .resolved(let resolved) = resolver.resolve(roomID: room.roomID) {
-                    refreshedStart = resolved
-                } else {
-                    let point = savedSession.activeRoute.path.originPoint
-                    let rules = Constraints(stepFree: savedInputs.wheelchair)
-                    let result = resolver.resolve(reroutePoint: point, constraints: rules)
-                    refreshedStart = if case .resolved(let resolved) = result { resolved } else { start.endpoint }
-                }
-                replannedInputs.start = TripStart(endpoint: refreshedStart, name: start.name)
-            }
-            inputs = replannedInputs
-            plannedInputs = replannedInputs
-            planRequest += 1
-            return
-        }
-        if age <= 2 * 60 {
-            applyRestore(savedSession, inputs: savedInputs)
-        } else {
-            pendingRestore = (savedSession, savedInputs, savedAt)
-            showingResumePrompt = true
-        }
-    }
-
-    private func applyRestore(_ restored: NavigationSession, inputs restoredInputs: TripInputs) {
-        inputs = restoredInputs
-        session = restored
-        options = restored.options.map { NavigationSession.RankedRoute(route: $0, explanation: nil) }
-        plannedInputs = restoredInputs
-        settledRequest = planRequest
-        persistSession()
-    }
-
-    private func persistSession() {
-        guard let session else { return }
-        try? archive.save(session, inputs: inputs, mapPackageVersion: graph.packageVersion ?? graph.checksum)
     }
 
     /// `NavigationSession` is a struct with mutating methods, so every action goes through this one copy. A throw means
@@ -510,7 +670,7 @@ final class TripModel {
         case .success(let value):
             session = current
             keepLegInStep()
-            persistSession()
+            persistTrip(now: .now)
             return value
         case .failure:
             message = TripMessage(text: Self.failedCall)
@@ -644,6 +804,7 @@ final class TripModel {
 
     func accept(_ fix: LocationFix, now: Date = .now) {
         logFix(fix)
+        if let oldestResumeFix, fix.sampledAt < oldestResumeFix { return }
         let isFresh = (0...LocationFix.maximumAge).contains(now.timeIntervalSince(fix.sampledAt))
         if isFresh { latestFix = fix }
 
@@ -665,13 +826,18 @@ final class TripModel {
     // Update a copy of the trip and save it so the screen can show the new step or route.
     private func updateOutdoorGuidance(from fix: LocationFix?, now: Date) {
         guard var current = session, [.started, .tracking, .deviated].contains(current.state) else { return }
+        let previous = current
         do {
             let result = try current.receive(fix, receivedAt: now, resolver: resolver)
             session = current
             keepLegInStep()
-            persistSession()
             if let result { presentReroute(result) }
             if let fix, let session, isOutdoors { suggestDifferentDoor(near: fix, session: session) }
+            if let session, session.state != previous.state || session.stepIndex != previous.stepIndex
+                || session.activeRoute.routeID != previous.activeRoute.routeID
+                || lastCheckpointAt.map({ now.timeIntervalSince($0) >= 10 }) == true {
+                persistTrip(now: now)
+            }
         } catch {
             message = TripMessage(text: Self.failedCall)
         }

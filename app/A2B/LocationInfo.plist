@@ -3,6 +3,8 @@
 <plist version="1.0">
 <dict>
 	<!-- Allow the app to request location updates in the background during outdoor guidance. -->
+	<key>A2BPreferenceProxyURL</key>
+	<string>$(A2B_PREFERENCE_PROXY_URL)</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>

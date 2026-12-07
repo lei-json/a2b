@@ -5,8 +5,9 @@ import RouteFinder
 import Testing
 
 /// The main trip's video script, headless, through the same `TripModel` intents the screens send.
+@MainActor
 @Test func mainTripVideoScript() async throws {
-    let model = try TripModel(launch: LaunchOptions(arguments: []))
+    let model = try TripModel(launch: LaunchOptions(arguments: []), archive: SessionArchive(inMemory: true))
     let now = Date.now
     model.acceptReading(.fix(LocationFix(point: demoStart, accuracyM: 5, sampledAt: now)), now: now)
     // GPS picks no start until the user says they're outdoors.
@@ -120,9 +121,10 @@ import Testing
 
 private let demoStart = MapPoint(x: 276339.9, y: 4685831.3)
 
+@MainActor
 @Test(arguments: ["inaccurate", "unusable", "timeout"])
 func nav3RoomFallbackRequiresAnExplicitGPSRetry(reason: String) throws {
-    let model = try TripModel(launch: LaunchOptions(arguments: []))
+    let model = try TripModel(launch: LaunchOptions(arguments: []), archive: SessionArchive(inMemory: true))
     let now = Date(timeIntervalSinceReferenceDate: 1000)
     model.useCurrentLocation(now: now)
     let goodTime = now.addingTimeInterval(11)
@@ -154,8 +156,9 @@ func nav3RoomFallbackRequiresAnExplicitGPSRetry(reason: String) throws {
     #expect(model.inputs.start?.name == "Current location")
 }
 
+@MainActor
 @Test func nav3LiveReadingWorkflowEndsBackgroundDeliveryOnArrivalAndRestoresItOnUndo() async throws {
-    let model = try TripModel(launch: LaunchOptions(arguments: []))
+    let model = try TripModel(launch: LaunchOptions(arguments: []), archive: SessionArchive(inMemory: true))
     let now = Date.now
     model.useCurrentLocation(now: now)
     model.acceptReading(.fix(LocationFix(point: demoStart, accuracyM: 5, sampledAt: now)), now: now)
@@ -181,8 +184,9 @@ func nav3RoomFallbackRequiresAnExplicitGPSRetry(reason: String) throws {
     #expect(!model.needsBackgroundLocation)
 }
 
+@MainActor
 @Test func nav3UnusableReadingClearsGPSWithoutChangingASelectedStart() throws {
-    let model = try TripModel(launch: LaunchOptions(arguments: []))
+    let model = try TripModel(launch: LaunchOptions(arguments: []), archive: SessionArchive(inMemory: true))
     let now = Date.now
     model.acceptReading(.fix(LocationFix(point: demoStart, accuracyM: 5, sampledAt: now)), now: now)
     model.useCurrentLocation(now: now)
@@ -199,8 +203,9 @@ func nav3RoomFallbackRequiresAnExplicitGPSRetry(reason: String) throws {
     #expect(model.inputs.start == nil)
 }
 
+@MainActor
 @Test func nav3ManualRecoveryStopsUsingGPSAfterAnUnusableReading() async throws {
-    let model = try TripModel(launch: LaunchOptions(arguments: []))
+    let model = try TripModel(launch: LaunchOptions(arguments: []), archive: SessionArchive(inMemory: true))
     let now = Date.now
     model.acceptReading(.fix(LocationFix(point: demoStart, accuracyM: 5, sampledAt: now)), now: now)
     model.useCurrentLocation(now: now)

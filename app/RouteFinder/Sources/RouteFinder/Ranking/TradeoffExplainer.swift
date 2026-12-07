@@ -145,29 +145,13 @@ public enum DiscomfortFactor: String, CaseIterable, Sendable {
             return .cold
         }
 
-        let f = weather.feelsLikeC ?? weather.temperatureC ?? 10.0
-        let cold = max(0.0, min(1.0, (10.0 - f) / 20.0))
-        let heat = max(0.0, min(1.0, (f - 27.0) / 8.0))
-
-        let precip: Double
-        switch (weather.precipKind ?? .none, weather.precipIntensity ?? .none) {
-        case (.none, _):
-            precip = 0.0
-        case (.mixed, _), (_, .heavy):
-            precip = 0.8
-        case (.rain, .light):
-            precip = 0.3
-        case (.rain, _), (.snow, _):
-            precip = 0.6
-        }
-
-        let wind: Double
-        if let w = weather.windMps {
-            wind = max(0.0, min(0.3, (w - 8.0) / 10.0))
-        } else {
-            wind = 0.0
-        }
-
+        let terms = WeatherDiscomfort(
+            feelsLikeC: weather.feelsLikeC ?? weather.temperatureC ?? 10,
+            precipitation: weather.precipKind ?? .none,
+            intensity: weather.precipIntensity,
+            windMps: weather.windMps
+        )
+        let (precip, cold, heat, wind) = (terms.precipitation, terms.cold, terms.heat, terms.wind)
         if precip >= cold && precip >= heat && precip >= wind && precip > 0.0 {
             return .rain
         } else if cold >= heat && cold >= wind && cold > 0.0 {

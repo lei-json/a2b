@@ -1,4 +1,5 @@
 import CoreLocation
+import Foundation
 import MapStore
 import RouteFinder
 import SwiftUI
@@ -8,7 +9,11 @@ import UIKit
 struct A2BApp: App {
     // `try?` turns a startup error into an empty value, so the app can still show an error screen.
     @State private var world: (model: TripModel, scene: MapScene)? = {
-        guard let model = try? TripModel() else { return nil }
+        let endpoint = Bundle.main.object(forInfoDictionaryKey: "A2BPreferenceProxyURL") as? String
+        let interpreter = endpoint.flatMap { URL(string: $0) }.flatMap { PreferenceInterpreter(proxyURL: $0) }
+        guard let archive = try? SessionArchive() else { return nil }
+        guard let model = try? TripModel(weather: CampusWeather(provider: .annArborNWS),
+                                         preferenceInterpreter: interpreter, archive: archive) else { return nil }
         return (model, MapScene(graph: model.graph))
     }()
 
@@ -54,13 +59,15 @@ struct RootView: View {
             // GPS starts here so it can supply a start before the user chooses a route.
             .task { model.beginLocating() }
             .task { await model.persistGuidancePeriodically() }
-            .alert("Continue this trip?", isPresented: Binding(get: { model.showingResumePrompt }, set: { _ in })) {
-                Button("Continue trip", action: model.continueSavedTrip)
-                Button("End trip", role: .destructive, action: model.discardSavedTrip)
-            } message: {
-                Text("You have an unfinished trip from earlier.")
+            .alert("Continue to \(model.savedTripDestination ?? "your destination")?",
+                   isPresented: Binding(get: { model.savedTripDestination != nil }, set: { _ in })) {
+                Button("Continue trip") { model.continueSavedTrip() }
+                Button("Start over", role: .cancel, action: model.discardSavedTrip)
             }
             // `initial: true` checks whether background location is needed when this view first appears.
+            .task(id: scenePhase) {
+                if scenePhase == .active { await model.refreshWeather() }
+            }
             .onChange(of: model.needsBackgroundLocation, initial: true) { _, needsLocation in
                 // Keep the existing stream eligible for lock-screen updates only during outdoor guidance.
                 if needsLocation {

@@ -10,4 +10,5 @@ SWIFT_APPROACHABLE_CONCURRENCY = YES
 CODE_SIGN_STYLE = Automatic
 CURRENT_PROJECT_VERSION = 1
 MARKETING_VERSION = 1.0
+A2B_PREFERENCE_PROXY_URL = https://a2b-preference-proxy.jasonlaylaylay.workers.dev
 #include? "Signing.xcconfig"
