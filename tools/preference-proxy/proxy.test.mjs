@@ -24,6 +24,7 @@ class MemoryRouter {
 
 const env = (pool = "openrouter") => ({
   OPENROUTER_API_KEY: "synthetic-openrouter-key",
+  MISTRAL_API_KEY: "synthetic-mistral-key",
   CEREBRAS_API_KEY: "synthetic-cerebras-key",
   GROQ_API_KEY: "synthetic-groq-key",
   PREFERENCE_PROVIDER_POOL: pool,
@@ -59,6 +60,24 @@ test("routes to a configured provider with structured input and its own credenti
   assert.equal(payload.response_format.type, "json_schema");
   assert.equal(payload.response_format.json_schema.strict, true);
   assert.deepEqual(JSON.parse(payload.messages[1].content), { text, current });
+});
+
+test("uses Mistral's endpoint, credential, model, and JSON schema request shape", async () => {
+  const request = clientRequest(JSON.stringify({ text: "Stay indoors" }));
+  let upstream;
+  const response = await handlePreference(request, env("mistral"), async (input, init) => {
+    upstream = new Request(input, init);
+    return completion(JSON.stringify(preference));
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(upstream.url, "https://api.mistral.ai/v1/chat/completions");
+  assert.equal(upstream.headers.get("authorization"), "Bearer synthetic-mistral-key");
+  const payload = await upstream.json();
+  assert.equal(payload.model, "mistral-small-latest");
+  assert.equal(payload.response_format.type, "json_schema");
+  assert.equal(payload.response_format.json_schema.strict, true);
+  assert.deepEqual(payload.response_format.json_schema.schema_definition.properties.preset.enum, ["fastest", "balanced", "stay_indoors", null]);
 });
 
 test("uses weighted round robin across requests and orders fallbacks", async () => {

@@ -9,6 +9,15 @@ const providers = {
         extra: { provider: { require_parameters: true }, reasoning: { effort: "none" } },
         tokenField: "max_tokens",
     },
+    mistral: {
+        key: "MISTRAL_API_KEY",
+        model: "mistral-small-latest",
+        endpoint: "https://api.mistral.ai/v1/chat/completions",
+        headers: () => ({}),
+        extra: {},
+        tokenField: "max_tokens",
+        schemaField: "schema_definition",
+    },
     cerebras: {
         key: "CEREBRAS_API_KEY",
         model: "qwen-3.8-27b",
@@ -47,11 +56,11 @@ function currentPreference(value) {
 }
 
 function configuredPool(env) {
-    const entries = (env.PREFERENCE_PROVIDER_POOL ?? "openrouter")
+    const entries = (env.PREFERENCE_PROVIDER_POOL ?? "openrouter,mistral")
         .split(",").map(item => item.trim()).filter(Boolean);
     const pool = [];
     for (const entry of entries) {
-        const match = /^(openrouter|cerebras|groq)(?:\/([^@]+))?(?:@(\d+))?$/.exec(entry);
+        const match = /^(openrouter|mistral|cerebras|groq)(?:\/([^@]+))?(?:@(\d+))?$/.exec(entry);
         if (!match) continue;
         const [, providerName, modelOverride, rawWeight] = match;
         const provider = providers[providerName];
@@ -68,6 +77,7 @@ function configuredPool(env) {
 }
 
 function requestBody(model, text, current, provider) {
+    const schema = { name: "a2b_preference", strict: true, [provider.schemaField ?? "schema"]: contract.schema };
     return {
         model,
         messages: [
@@ -76,7 +86,7 @@ function requestBody(model, text, current, provider) {
         ],
         response_format: {
             type: "json_schema",
-            json_schema: { name: "a2b_preference", strict: true, schema: contract.schema },
+            json_schema: schema,
         },
         ...provider.extra,
         [provider.tokenField]: 128,
@@ -133,7 +143,7 @@ async function callProvider(provider, text, current, upstream) {
     } catch {
         throw new Error("request_failed");
     }
-    if (!response.ok) throw new Error("upstream_status");
+    if (!response.ok) throw new Error(`upstream_status_${response.status}`);
     let envelope;
     try { envelope = await response.json(); } catch { throw new Error("invalid_envelope"); }
     const content = envelope?.choices?.[0]?.message?.content;
