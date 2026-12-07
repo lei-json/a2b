@@ -3,7 +3,7 @@ main = "worker.mjs"
 compatibility_date = "2026-12-05"
 
 [vars]
-PREFERENCE_PROVIDER_POOL = "openrouter,mistral"
+PREFERENCE_PROVIDER_POOL = "openrouter"
 
 [durable_objects]
 bindings = [{ name = "PROVIDER_ROUTER", class_name = "ProviderRouter" }]

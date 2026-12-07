@@ -24,7 +24,6 @@ class MemoryRouter {
 
 const env = (pool = "openrouter") => ({
   OPENROUTER_API_KEY: "synthetic-openrouter-key",
-  MISTRAL_API_KEY: "synthetic-mistral-key",
   CEREBRAS_API_KEY: "synthetic-cerebras-key",
   GROQ_API_KEY: "synthetic-groq-key",
   PREFERENCE_PROVIDER_POOL: pool,
@@ -62,22 +61,45 @@ test("routes to a configured provider with structured input and its own credenti
   assert.deepEqual(JSON.parse(payload.messages[1].content), { text, current });
 });
 
-test("uses Mistral's endpoint, credential, model, and JSON schema request shape", async () => {
-  const request = clientRequest(JSON.stringify({ text: "Stay indoors" }));
+test("uses OpenRouter's free-model router with structured outputs", async () => {
   let upstream;
-  const response = await handlePreference(request, env("mistral"), async (input, init) => {
+  const response = await handlePreference(clientRequest(JSON.stringify({ text: "Stay indoors" })), env(), async (input, init) => {
     upstream = new Request(input, init);
     return completion(JSON.stringify(preference));
   });
-
   assert.equal(response.status, 200);
-  assert.equal(upstream.url, "https://api.mistral.ai/v1/chat/completions");
-  assert.equal(upstream.headers.get("authorization"), "Bearer synthetic-mistral-key");
   const payload = await upstream.json();
-  assert.equal(payload.model, "mistral-small-latest");
+  assert.equal(payload.model, "openrouter/free");
+  assert.equal(payload.max_tokens, 512);
   assert.equal(payload.response_format.type, "json_schema");
   assert.equal(payload.response_format.json_schema.strict, true);
-  assert.deepEqual(payload.response_format.json_schema.schema_definition.properties.preset.enum, ["fastest", "balanced", "stay_indoors", null]);
+  assert.deepEqual(payload.reasoning, { effort: "none" });
+});
+
+test("allows a single configured model enough time to answer before the shared deadline", async () => {
+  const response = await handlePreference(
+    clientRequest(JSON.stringify({ text: "Stay indoors" })),
+    env("openrouter"),
+    async (_input, init) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve(completion(JSON.stringify(preference))), 900);
+      init.signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        reject(init.signal.reason);
+      }, { once: true });
+    }),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), preference);
+});
+
+test("accepts a structured completion returned as an object", async () => {
+  const response = await handlePreference(
+    clientRequest(JSON.stringify({ text: "Stay indoors" })),
+    env(),
+    async () => Response.json({ choices: [{ finish_reason: "stop", message: { content: preference } }] }),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), preference);
 });
 
 test("uses weighted round robin across requests and orders fallbacks", async () => {

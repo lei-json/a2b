@@ -3,20 +3,12 @@ import contract from "../../app/RouteFinder/Sources/RouteFinder/Resources/prefer
 const providers = {
     openrouter: {
         key: "OPENROUTER_API_KEY",
-        model: "particle-ai/particle-1:free",
+        model: "openrouter/free",
         endpoint: "https://openrouter.ai/api/v1/chat/completions",
         headers: () => ({ "HTTP-Referer": "https://a2b.app", "X-Title": "A2B" }),
         extra: { provider: { require_parameters: true }, reasoning: { effort: "none" } },
         tokenField: "max_tokens",
-    },
-    mistral: {
-        key: "MISTRAL_API_KEY",
-        model: "mistral-small-latest",
-        endpoint: "https://api.mistral.ai/v1/chat/completions",
-        headers: () => ({}),
-        extra: {},
-        tokenField: "max_tokens",
-        schemaField: "schema_definition",
+        maxTokens: 512,
     },
     cerebras: {
         key: "CEREBRAS_API_KEY",
@@ -37,7 +29,7 @@ const providers = {
 };
 
 const maxAttempts = 4;
-const attemptTimeoutMs = 750;
+const upstreamBudgetMs = 3_500;
 const cooldownBaseMs = 30_000;
 const cooldownMaxMs = 300_000;
 const presets = contract.schema.properties.preset.enum.filter(value => value !== null);
@@ -56,11 +48,11 @@ function currentPreference(value) {
 }
 
 function configuredPool(env) {
-    const entries = (env.PREFERENCE_PROVIDER_POOL ?? "openrouter,mistral")
+    const entries = (env.PREFERENCE_PROVIDER_POOL ?? "openrouter")
         .split(",").map(item => item.trim()).filter(Boolean);
     const pool = [];
     for (const entry of entries) {
-        const match = /^(openrouter|mistral|cerebras|groq)(?:\/([^@]+))?(?:@(\d+))?$/.exec(entry);
+        const match = /^(openrouter|cerebras|groq)(?:\/([^@]+))?(?:@(\d+))?$/.exec(entry);
         if (!match) continue;
         const [, providerName, modelOverride, rawWeight] = match;
         const provider = providers[providerName];
@@ -77,7 +69,6 @@ function configuredPool(env) {
 }
 
 function requestBody(model, text, current, provider) {
-    const schema = { name: "a2b_preference", strict: true, [provider.schemaField ?? "schema"]: contract.schema };
     return {
         model,
         messages: [
@@ -86,10 +77,10 @@ function requestBody(model, text, current, provider) {
         ],
         response_format: {
             type: "json_schema",
-            json_schema: schema,
+            json_schema: { name: "a2b_preference", strict: true, schema: contract.schema },
         },
         ...provider.extra,
-        [provider.tokenField]: 128,
+        [provider.tokenField]: provider.maxTokens ?? 128,
     };
 }
 
@@ -125,14 +116,16 @@ async function reportAttempt(router, id, success) {
     }).catch(() => {});
 }
 
-async function callProvider(provider, text, current, upstream) {
+async function callProvider(provider, text, current, upstream, timeoutMs) {
     const adapter = provider.provider;
     let response;
+    let signal;
     try {
+        signal = AbortSignal.timeout(timeoutMs);
         response = await upstream(adapter.endpoint, {
             method: "POST",
             redirect: "error",
-            signal: AbortSignal.timeout(attemptTimeoutMs),
+            signal,
             headers: {
                 Authorization: `Bearer ${provider.key}`,
                 "Content-Type": "application/json",
@@ -141,14 +134,20 @@ async function callProvider(provider, text, current, upstream) {
             body: JSON.stringify(requestBody(provider.model, text, current, adapter)),
         });
     } catch {
-        throw new Error("request_failed");
+        throw new Error(signal?.aborted ? "upstream_timeout" : "request_failed");
     }
     if (!response.ok) throw new Error(`upstream_status_${response.status}`);
     let envelope;
     try { envelope = await response.json(); } catch { throw new Error("invalid_envelope"); }
-    const content = envelope?.choices?.[0]?.message?.content;
+    const completion = envelope?.choices?.[0];
+    if (completion?.finish_reason === "length") throw new Error("truncated_completion");
+    const content = completion?.message?.content;
     let reply;
-    try { reply = typeof content === "string" ? JSON.parse(content) : null; } catch { throw new Error("invalid_json"); }
+    try {
+        reply = typeof content === "string" ? JSON.parse(content)
+            : content && typeof content === "object" && !Array.isArray(content) ? content
+                : null;
+    } catch { throw new Error("invalid_json"); }
     if (!reply || typeof reply !== "object" || Array.isArray(reply)) throw new Error("invalid_completion");
     return reply;
 }
@@ -167,10 +166,12 @@ export async function handlePreference(request, env, upstream = fetch) {
     const text = Array.from(rawText).slice(0, 200).join("");
     const current = currentPreference(input.current);
     const candidates = await orderedPool(env.PROVIDER_ROUTER.get(env.PROVIDER_ROUTER.idFromName("preference")), pool);
+    const attempts = candidates.slice(0, maxAttempts);
+    const attemptTimeoutMs = Math.floor(upstreamBudgetMs / attempts.length);
 
-    for (const candidate of candidates.slice(0, maxAttempts)) {
+    for (const candidate of attempts) {
         try {
-            const reply = await callProvider(candidate, text, current, upstream);
+            const reply = await callProvider(candidate, text, current, upstream, attemptTimeoutMs);
             await reportAttempt(env.PROVIDER_ROUTER.get(env.PROVIDER_ROUTER.idFromName("preference")), candidate.id, true);
             console.info(JSON.stringify({ event: "preference_provider_result", provider: candidate.providerName, model: candidate.model, outcome: "success" }));
             return Response.json(reply, { headers: { "Cache-Control": "no-store" } });
