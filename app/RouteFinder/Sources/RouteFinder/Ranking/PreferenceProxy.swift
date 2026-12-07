@@ -12,7 +12,7 @@ extension PreferenceInterpreter {
         let session = session ?? PreferenceProxySession.shared
         self.init { input in
             var request = URLRequest(url: proxyURL)
-            request.timeoutInterval = .greatestFiniteMagnitude
+            request.timeoutInterval = PreferenceProxySession.requestTimeout
             request.httpMethod = "POST"
             request.httpShouldHandleCookies = false
             request.setValue("A2B", forHTTPHeaderField: "User-Agent")
@@ -31,10 +31,12 @@ extension PreferenceInterpreter {
 }
 
 enum PreferenceProxySession {
+    static let requestTimeout: TimeInterval = 20
+
     static let shared: URLSession = {
         let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = .greatestFiniteMagnitude
-        configuration.timeoutIntervalForResource = .greatestFiniteMagnitude
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = requestTimeout
         return URLSession(configuration: configuration)
     }()
 }

@@ -5,6 +5,7 @@ compatibility_flags = ["fetch_redirect_error"]
 
 [vars]
 PREFERENCE_PROVIDER_POOL = "openrouter"
+PREFERENCE_REQUEST_TIMEOUT_MS = "20000"
 
 [durable_objects]
 bindings = [{ name = "PROVIDER_ROUTER", class_name = "ProviderRouter" }]

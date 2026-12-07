@@ -29,6 +29,7 @@ const providers = {
 };
 
 const maxAttempts = 4;
+const defaultRequestTimeoutMs = 20_000;
 const cooldownBaseMs = 30_000;
 const cooldownMaxMs = 300_000;
 const presets = contract.schema.properties.preset.enum.filter(value => value !== null);
@@ -133,13 +134,14 @@ function safeErrorDetails(error) {
     return details;
 }
 
-async function callProvider(provider, text, current, upstream) {
+async function callProvider(provider, text, current, upstream, signal) {
     const adapter = provider.provider;
     let response;
     try {
         response = await upstream(adapter.endpoint, {
             method: "POST",
             redirect: "error",
+            signal,
             headers: {
                 Authorization: `Bearer ${provider.key}`,
                 "Content-Type": "application/json",
@@ -171,6 +173,11 @@ export async function handlePreference(request, env, upstream = fetch) {
     if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
     if (request.headers.get("X-A2B-Prompt-Version") !== String(contract.version)) return new Response(null, { status: 400 });
 
+    const configuredTimeout = Number(env.PREFERENCE_REQUEST_TIMEOUT_MS);
+    const timeoutMs = Number.isSafeInteger(configuredTimeout) && configuredTimeout > 0
+        ? configuredTimeout : defaultRequestTimeoutMs;
+    const deadline = Date.now() + timeoutMs;
+
     const pool = configuredPool(env);
     if (!pool.length || !env.PROVIDER_ROUTER) return new Response(null, { status: 503 });
 
@@ -183,8 +190,11 @@ export async function handlePreference(request, env, upstream = fetch) {
     const attempts = candidates.slice(0, maxAttempts);
 
     for (const candidate of attempts) {
+        const remainingMs = deadline - Date.now();
+        if (request.signal.aborted || remainingMs <= 0) return new Response(null, { status: 504 });
+        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remainingMs)]);
         try {
-            const reply = await callProvider(candidate, text, current, upstream);
+            const reply = await callProvider(candidate, text, current, upstream, signal);
             await reportAttempt(env.PROVIDER_ROUTER.get(env.PROVIDER_ROUTER.idFromName("preference")), candidate.id, true);
             console.info(JSON.stringify({ event: "preference_provider_result", provider: candidate.providerName, model: candidate.model, outcome: "success" }));
             return Response.json(reply, { headers: { "Cache-Control": "no-store" } });
@@ -198,8 +208,10 @@ export async function handlePreference(request, env, upstream = fetch) {
                 reason: error instanceof Error ? error.message : "unknown",
                 ...(error instanceof Error && error.cause ? { upstreamError: safeErrorDetails(error.cause) } : {}),
             }));
+            if (request.signal.aborted || Date.now() >= deadline) return new Response(null, { status: 504 });
         }
     }
+    if (request.signal.aborted || Date.now() >= deadline) return new Response(null, { status: 504 });
     return new Response(null, { status: 502 });
 }
 
