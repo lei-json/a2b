@@ -5,10 +5,10 @@ import FoundationNetworking
 import RouteFinder
 import Testing
 
-@Test func preferenceProxyPostsOnlyTheInputAndRankingFields() async throws {
+@Test func preferenceProxyAppendsInterpretToTheBaseURLAndPostsOnlyTheInputAndRankingFields() async throws {
     let session = proxyTestSession()
     defer { session.invalidateAndCancel() }
-    let url = try #require(URL(string: "https://a2b.example/interpret"))
+    let url = try #require(URL(string: "https://a2b.example"))
     let interpreter = try #require(PreferenceInterpreter(proxyURL: url, session: session))
     let current = Preference(preset: .balanced, maxExtraMinutes: 5, rawText: "private earlier input")
 

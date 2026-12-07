@@ -8,10 +8,15 @@ extension PreferenceInterpreter {
     public init?(proxyURL: URL, session: URLSession? = nil) {
         guard proxyURL.scheme?.lowercased() == "https", let host = proxyURL.host, !host.isEmpty,
               proxyURL.user == nil, proxyURL.password == nil, proxyURL.fragment == nil else { return nil }
+        var endpoint = URLComponents(url: proxyURL, resolvingAgainstBaseURL: false)
+        if endpoint?.path.isEmpty == true || endpoint?.path == "/" {
+            endpoint?.path = "/interpret"
+        }
+        guard let endpointURL = endpoint?.url else { return nil }
 
         let session = session ?? PreferenceProxySession.shared
         self.init { input in
-            var request = URLRequest(url: proxyURL)
+            var request = URLRequest(url: endpointURL)
             request.timeoutInterval = PreferenceProxySession.requestTimeout
             request.httpMethod = "POST"
             request.httpShouldHandleCookies = false
