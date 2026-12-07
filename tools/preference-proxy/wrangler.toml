@@ -1,6 +1,7 @@
 name = "a2b-preference-proxy"
 main = "worker.mjs"
 compatibility_date = "2026-12-05"
+compatibility_flags = ["fetch_redirect_error"]
 
 [vars]
 PREFERENCE_PROVIDER_POOL = "openrouter"

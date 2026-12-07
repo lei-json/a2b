@@ -77,17 +77,20 @@ struct PreferenceInterpreterTests {
         #expect(interpreted == nil)
     }
 
-    @Test("A provider failure and a response after the deadline both leave the preference alone")
+    @Test("A provider failure leaves the preference alone")
     func failsSoft() async {
         let failure = PreferenceInterpreter { _ in throw CancellationError() }
         let failed = await failure.interpret("Balance this trip", current: nil)
         #expect(failed == nil)
+    }
 
-        let delayed = PreferenceInterpreter(provider: { _ in
-            try? await Task.sleep(for: .seconds(2))
+    @Test("Accepts a provider reply after the former four-second deadline")
+    func acceptsSlowProviderReply() async {
+        let interpreter = PreferenceInterpreter { _ in
+            try await Task.sleep(for: .milliseconds(4_200))
             return Data(#"{"preset":"balanced"}"#.utf8)
-        }, timeout: .milliseconds(20))
-        let timedOut = await delayed.interpret("Balance this trip", current: nil)
-        #expect(timedOut == nil)
+        }
+        let result = await interpreter.interpret("Balance this trip", current: nil)
+        #expect(result?.preset == .balanced)
     }
 }

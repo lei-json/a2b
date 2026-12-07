@@ -76,16 +76,12 @@ test("uses OpenRouter's free-model router with structured outputs", async () => 
   assert.deepEqual(payload.reasoning, { effort: "none" });
 });
 
-test("allows a single configured model enough time to answer before the shared deadline", async () => {
+test("allows a provider response after the former 3.5-second budget", async () => {
   const response = await handlePreference(
     clientRequest(JSON.stringify({ text: "Stay indoors" })),
     env("openrouter"),
-    async (_input, init) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => resolve(completion(JSON.stringify(preference))), 900);
-      init.signal.addEventListener("abort", () => {
-        clearTimeout(timer);
-        reject(init.signal.reason);
-      }, { once: true });
+    async () => new Promise(resolve => {
+      setTimeout(() => resolve(completion(JSON.stringify(preference))), 4_100);
     }),
   );
   assert.equal(response.status, 200);

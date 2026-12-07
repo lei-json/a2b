@@ -43,11 +43,9 @@ public typealias PreferenceProvider = @Sendable (PreferenceRequest) async throws
 
 public struct PreferenceInterpreter: Sendable {
     private let provider: PreferenceProvider
-    private let timeout: Duration
 
-    public init(provider: @escaping PreferenceProvider, timeout: Duration = .seconds(4)) {
+    public init(provider: @escaping PreferenceProvider) {
         self.provider = provider
-        self.timeout = timeout
     }
 
     /// Returns nil when the typed input should leave the current preference alone.
@@ -60,8 +58,10 @@ public struct PreferenceInterpreter: Sendable {
             .init(preset: $0.preset, maxExtraMinutes: $0.maxExtraMinutes,
                   outdoorTolerance: $0.outdoorTolerance, fewerFloorChanges: $0.fewerFloorChanges)
         })
-        guard let body = await providerResponse(within: timeout, operation: { try await provider(request) }),
-              !Task.isCancelled, let reply = try? JSONDecoder().decode(PreferenceReply.self, from: body) else {
+        guard !Task.isCancelled,
+              let body = try? await provider(request),
+              !Task.isCancelled,
+              let reply = try? JSONDecoder().decode(PreferenceReply.self, from: body) else {
             return nil
         }
         return reply.preference(mergingInto: supported)

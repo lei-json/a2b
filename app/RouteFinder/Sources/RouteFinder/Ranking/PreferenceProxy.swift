@@ -5,12 +5,14 @@ import FoundationNetworking
 
 extension PreferenceInterpreter {
     /// The proxy resolves the prompt version to fixed instructions and a structured-output schema.
-    public init?(proxyURL: URL, session: URLSession = .shared) {
+    public init?(proxyURL: URL, session: URLSession? = nil) {
         guard proxyURL.scheme?.lowercased() == "https", let host = proxyURL.host, !host.isEmpty,
               proxyURL.user == nil, proxyURL.password == nil, proxyURL.fragment == nil else { return nil }
 
+        let session = session ?? PreferenceProxySession.shared
         self.init { input in
             var request = URLRequest(url: proxyURL)
+            request.timeoutInterval = .greatestFiniteMagnitude
             request.httpMethod = "POST"
             request.httpShouldHandleCookies = false
             request.setValue("A2B", forHTTPHeaderField: "User-Agent")
@@ -26,4 +28,13 @@ extension PreferenceInterpreter {
             return data
         }
     }
+}
+
+enum PreferenceProxySession {
+    static let shared: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = .greatestFiniteMagnitude
+        configuration.timeoutIntervalForResource = .greatestFiniteMagnitude
+        return URLSession(configuration: configuration)
+    }()
 }
