@@ -60,6 +60,11 @@ def footprint(code, *pts, holes=()):
     return "footprints", f"POLYGON ({rings})", {"building_code": code}
 
 
+def pin(code, x, y):
+    """A CX-A2 destination pin for a building without an indoor map."""
+    return "destinations", f"POINT ({xy(x, y)})", {"building_code": code}
+
+
 def raw(layer, wkt, **attrs):
     """A feature with literal (absolute) WKT, for geometry-type tests."""
     return layer, wkt, ({"access": "public", "kind": "corridor", "step_free": "yes"} if layer == "hallways" else {}) | attrs
@@ -74,7 +79,8 @@ def clean() -> dict[str, list]:
     }
 
 
-OUTDOOR_TEMPLATE = {"hallways": TEMPLATE["hallways"], "footprints": (ogr.wkbPolygon, {"building_code": TEXT})}
+OUTDOOR_TEMPLATE = {"hallways": TEMPLATE["hallways"], "footprints": (ogr.wkbPolygon, {"building_code": TEXT}),
+                    "destinations": (ogr.wkbPoint, {"building_code": TEXT})}
 
 
 def outdoor() -> dict[str, list]:

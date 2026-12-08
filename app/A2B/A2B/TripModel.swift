@@ -266,6 +266,13 @@ final class TripModel {
         }
     }
 
+    /// CX-A2: the pinned door of a building without an indoor map may not be its accessible one, and its door line's
+    /// step-free value is a placeholder, so a step-free route there says so instead of claiming access.
+    var hasUnverifiedEntrance: Bool {
+        guard inputs.wheelchair, case .building(let id, _) = inputs.destination else { return false }
+        return graph.directory.buildings.first { $0.buildingID == id }?.indoorMapped == false
+    }
+
     func isWheelchairAccessible(_ route: Route) -> Bool {
         route.path.halfEdges.allSatisfy { edgesByID[$0.edgeID]?.stepFree ?? true }
     }
@@ -284,7 +291,9 @@ final class TripModel {
         let visible = resolver.suggestions(for: query, limit: .max).filter { suggestion in
             switch suggestion {
             case .room(let room): !room.isPrivate
-            case .building(let building): mode == .destination && doors[building.buildingID] != nil
+            // CX-A2: a building without traced doors is a destination when a door was pinned for it.
+            case .building(let building): mode == .destination
+                && (doors[building.buildingID] != nil || (!building.indoorMapped && building.destinationNodeID != nil))
             case .entrance: false
             }
         }

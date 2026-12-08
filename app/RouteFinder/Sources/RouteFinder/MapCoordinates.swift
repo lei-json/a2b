@@ -32,7 +32,7 @@ public struct MapPoint: Sendable, Hashable, Codable {
     }
 }
 
-func outline(_ text: String?) -> [MapPoint]? {
+public func outline(_ text: String?) -> [MapPoint]? {
     guard let text else { return nil }
     let parts = text.split(separator: ";", omittingEmptySubsequences: false)
     var points: [MapPoint] = []

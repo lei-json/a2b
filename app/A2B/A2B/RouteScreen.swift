@@ -223,7 +223,7 @@ struct RouteScreen: View {
         let weatherPrefixes = DiscomfortFactor.allCases.map(\.prefix)
         let detail = model.options.count > 1
             ? option.explanation.map { text in weatherPrefixes.first(where: text.hasPrefix).map { String(text.dropFirst($0.count)) } ?? text }
-            : (model.inputs.wheelchair ? "Wheelchair accessible" : nil)
+            : (model.inputs.wheelchair && !model.hasUnverifiedEntrance ? "Wheelchair accessible" : nil)
         return Button { model.selectOption(option.route.path.pathID) } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -233,6 +233,9 @@ struct RouteScreen: View {
                     }
                     if !isAccessible {
                         Label("Not wheelchair accessible", systemImage: "exclamationmark.triangle")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.warning)
+                    } else if model.hasUnverifiedEntrance {
+                        Label("Accessible entrance not verified", systemImage: "exclamationmark.triangle")
                             .font(.caption.weight(.semibold)).foregroundStyle(.warning)
                     }
                 }

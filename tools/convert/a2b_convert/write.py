@@ -75,15 +75,13 @@ def alias_rows(rooms: list[dict]) -> list[dict]:
 
 def building_name_rows(buildings: list[dict]) -> list[dict]:
     """Generate rows for the building_names table using accepted building aliases for existing buildings."""
-    
-    # Filter accepted names to include only buildings present in the current package
-    existing_building_ids = {building["building_id"] for building in buildings}
     rows = []
-    for building_id, names in ACCEPTED_BUILDING_NAMES.items():
-        if building_id in existing_building_ids:
-            # Normalize names and remove duplicates
-            keys = dict.fromkeys(alias_key(name) for name in names)
-            rows += [{"name_key": key, "building_id": building_id} for key in keys if key]
+    for building in buildings:
+        # CX-A2: every building is found by its ID and full name, as well as any accepted nicknames.
+        names = [building["building_id"], building["name"], *ACCEPTED_BUILDING_NAMES.get(building["building_id"], [])]
+        # Normalize names and remove duplicates
+        keys = dict.fromkeys(alias_key(name) for name in names)
+        rows += [{"name_key": key, "building_id": building["building_id"]} for key in keys if key]
     return rows
 
 def footprint_text(outline: shapely.Polygon) -> str:
@@ -93,19 +91,28 @@ def footprint_text(outline: shapely.Polygon) -> str:
     return ";".join(f"{x:.3f} {y:.3f}" for x, y in ring)
 
 
-def building_rows(src: Source) -> list[dict]:
-    """Buildings with a floor file. destination_node_id waits for CX-A2."""
-    names = {row["building_id"]: row["name"] for row in src.buildings}
-    footprints = {footprint.attrs["building_code"]: footprint_text(footprint.geom)
-                  for footprint in (src.outdoor.layers["footprints"] if src.outdoor else [])}
+def building_rows(src: Source, destinations: dict[str, int]) -> list[dict]:
+    """Every buildings.csv row (CX-A2). A building without a floor file is reached at its pin's node; its centre comes
+    from its outline, since it has no hallways."""
+    outlines = {footprint.attrs["building_code"]: footprint.geom
+                for footprint in (src.outdoor.layers["footprints"] if src.outdoor else [])}
+    mapped = {floor_file.building for floor_file in src.files}
     rows = []
-    for building in sorted({floor_file.building for floor_file in src.files}):
-        hallways = [line.geom for floor_file in src.files if floor_file.building == building
+    for building in sorted(src.buildings, key=lambda row: row["building_id"]):
+        building_id = building["building_id"]
+        hallways = [line.geom for floor_file in src.files if floor_file.building == building_id
                     for line in floor_file.layers["hallways"]]
-        left, bottom, right, top = shapely.total_bounds(hallways)
-        rows.append({"building_id": building, "name": names[building], "center_x": (left + right) / 2,
-                     "center_y": (bottom + top) / 2, "footprint": footprints.get(building), "indoor_mapped": 1,
-                     "destination_node_id": None})
+        outline = outlines.get(building_id)
+        # A listed building with neither floor files nor an outline has nothing to stand on; fixtures without
+        # OUTDOOR.gpkg list buildings this way.
+        if not hallways and outline is None:
+            continue
+        left, bottom, right, top = shapely.total_bounds(hallways or [outline])
+        rows.append({"building_id": building_id, "name": building["name"], "center_x": (left + right) / 2,
+                     "center_y": (bottom + top) / 2,
+                     "footprint": footprint_text(outline) if outline is not None else None,
+                     "indoor_mapped": int(building_id in mapped),
+                     "destination_node_id": None if building_id in mapped else destinations.get(building_id)})
     return rows
 
 
@@ -135,7 +142,7 @@ def source_commit(root: Path) -> str:
 
 
 def write(path: Path, src: Source, floors: dict, tables: dict, build_number: int) -> None:
-    buildings = building_rows(src)  # Generate building records
+    buildings = building_rows(src, tables["destinations"])  # Generate building records
     data = tables | {
         "buildings": buildings,
         "building_names": building_name_rows(buildings),  # Pass building records to building_name_rows
@@ -199,7 +206,8 @@ def fill(con: sqlite3.Connection, path: Path, data: dict, src: Source, build_num
         "schema_version": str(SCHEMA_VERSION),
         "coverage": "mvp",
         "crs": f"EPSG:{EPSG}",
-        "buildings": ",".join(row["building_id"] for row in data["buildings"]),
+        # Indoor coverage only; the other CX-A2 buildings are destinations, not mapped buildings.
+        "buildings": ",".join(row["building_id"] for row in data["buildings"] if row["indoor_mapped"]),
         "built_at": f"{now:%Y-%m-%dT%H:%M:%S}.{now.microsecond // 1000:03d}Z",
         "source_commit": source_commit(src.root),
         "tool_version": TOOL_VERSION,

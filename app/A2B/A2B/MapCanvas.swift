@@ -12,6 +12,7 @@ struct MapScene {
 
     let floorplans: [Floorplan]
     /// OSM outlines around the mapped buildings, drawn for reference only.
+    // CX-A2: every building's outline comes from the package, labelled with its ID as search and buildings.csv name it.
     let buildings: [(label: String?, rings: [[MapPoint]])]
     /// `outdoor` and `entrance_link` edges; without the links, the paths wouldn't connect to the doors.
     let outdoorPaths: [[MapPoint]]
@@ -25,15 +26,8 @@ struct MapScene {
             guard let url = floor.floorplanURL, let image = UIImage(contentsOfFile: url.path(percentEncoded: false)) else { return nil }
             return Floorplan(image: Image(uiImage: image.preparingForDisplay() ?? image), floor: floor)
         }
-        struct Outline: Decodable {
-            let label: String?
-            let rings: [[[Double]]]
-        }
-        let outlines = Bundle.main.url(forResource: "Buildings", withExtension: "json")
-            .flatMap { try? Data(contentsOf: $0) }
-            .flatMap { try? JSONDecoder().decode([Outline].self, from: $0) } ?? []
-        buildings = outlines.map { outline in
-            (outline.label, outline.rings.map { ring in ring.compactMap { $0.count == 2 ? MapPoint(x: $0[0], y: $0[1]) : nil } })
+        buildings = graph.directory.buildings.compactMap { building in
+            outline(building.footprint).map { (building.buildingID, [$0]) }
         }
         let lines = graph.edges.map { edge in
             (edge, edge.shape.split(separator: ";").compactMap { pair -> MapPoint? in
@@ -44,7 +38,8 @@ struct MapScene {
         edgeLines = Dictionary(uniqueKeysWithValues: lines.map { ($0.0.edgeID, $0.1) })
         outdoorPaths = lines.filter { $0.0.kind == .outdoor || $0.0.kind == .entranceLink }.map(\.1)
         let corners = graph.floors.flatMap { [MapPoint(x: $0.imageLeft, y: $0.imageBottom), MapPoint(x: $0.imageRight, y: $0.imageTop)] }
-        let everything = outdoorPaths.flatMap(\.self) + corners
+        // Outlines too, because some CX-A2 buildings reach past the last path.
+        let everything = outdoorPaths.flatMap(\.self) + corners + buildings.flatMap(\.rings).flatMap(\.self)
         let xs = everything.map(\.x), ys = everything.map(\.y)
         bounds = [MapPoint(x: xs.min() ?? 0, y: ys.min() ?? 0), MapPoint(x: xs.max() ?? 0, y: ys.max() ?? 0)]
     }

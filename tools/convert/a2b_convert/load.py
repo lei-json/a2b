@@ -17,12 +17,14 @@ gdal.UseExceptions()
 EPSG = 32617
 LAYERS = ("hallways", "rooms", "vertical", "connectors", "entrances")
 POINT_LAYERS = LAYERS[1:]
-GEOMETRY = ({"hallways": ogr.wkbLineString, "footprints": ogr.wkbPolygon}
+GEOMETRY = ({"hallways": ogr.wkbLineString, "footprints": ogr.wkbPolygon, "destinations": ogr.wkbPoint}
             | dict.fromkeys(POINT_LAYERS, ogr.wkbPoint))
 FLOOR_FILE = re.compile(r"([A-Z]+)_([A-Za-z0-9]+)\.gpkg")
 # The outdoor network (CX-1) is one file with a pseudo-floor that never reaches the floors table.
 OUTDOOR_FILE, OUTDOOR_FLOOR = "OUTDOOR.gpkg", ("OUTDOOR", "OUT")
-OUTDOOR_LAYERS = ("hallways", "footprints")
+OUTDOOR_LAYERS = ("hallways", "footprints", "destinations")
+# CX-A2's pins; outdoor files made before CX-A2 have no such layer, and still build.
+OPTIONAL_LAYERS = ("destinations",)
 OUTDOOR_KINDS = ("outdoor", "entrance_link")
 # Access levels from least to most strict: a crossing or stair edge takes the stricter of its two sides.
 ACCESS = ("public", "private", "service")
@@ -176,7 +178,7 @@ def read_floor_file(path: Path, layers: tuple[str, ...] = LAYERS,
         label=label,
         layers={layer: [read_feature(path.name, layer, f) for f in present.get(layer, [])] for layer in layers},
         epsg={layer: epsg_of(present[layer].GetSpatialRef()) for layer in layers if layer in present},
-        missing=tuple(layer for layer in layers if layer not in present),
+        missing=tuple(layer for layer in layers if layer not in present and layer not in OPTIONAL_LAYERS),
     )
 
 

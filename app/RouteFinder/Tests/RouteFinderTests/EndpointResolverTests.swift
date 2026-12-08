@@ -215,8 +215,9 @@ func endpointResolverCoordinateProjection(latitude: Double, longitude: Double, x
 
 @Test func endpointResolverNoEmptyRoomPicker() throws {
     let resolver = try makeResolver()
+    // CX-A2: Gamma has no indoor map, so a point by it is someone outdoors; it gets no picker and, with no path near, no start.
     for point in [MapPoint(x: 105, y: 105), MapPoint(x: 105, y: 90)] {
-        #expect(resolver.resolve(point: point) == .unresolved(.noSelectableRooms))
+        #expect(resolver.resolve(point: point) == .unresolved(.noOutdoorPathNearby))
     }
     let base = resolverGraph()
     let graph = MapGraph(nodes: base.nodes, edges: base.edges, floors: base.floors, landings: base.landings,

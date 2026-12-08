@@ -3,7 +3,7 @@ import re
 
 import pytest
 import shapely
-from fixtures.make_fixtures import ISLAND, ORIGIN, build, entrance, footprint, hall, outdoor, package, path, rules, write_root
+from fixtures.make_fixtures import BUILDINGS, ISLAND, ORIGIN, build, entrance, footprint, hall, outdoor, package, path, pin, rules, write_root
 
 from a2b_convert import run
 from a2b_convert.checksum import checksum
@@ -250,3 +250,59 @@ def test_outdoor_build_is_deterministic(tmp_path):
     first = checksum(tmp_path / "build/a2b_map.sqlite")
     built(tmp_path, outdoor())
     assert checksum(tmp_path / "build/a2b_map.sqlite") == first
+
+
+# --- CX-A2: buildings without indoor maps -----------------------------------------------------------------------
+
+WITH_FXB = BUILDINGS | {"FXB": "Francois-Xavier Bagnoud Building"}
+FXB_OUTLINE = footprint("FXB", (61, 3), (70, 3), (70, 10), (61, 10))
+FXB_PIN = pin("FXB", 60, 2)   # the end shared by the north path and the east side path
+
+
+def fxb(*changes):
+    world = with_(FXB_OUTLINE, FXB_PIN)
+    for change in changes:
+        change(world["OUTDOOR"])
+    return world
+
+
+def test_an_unmapped_building_is_reached_at_the_node_on_its_pin(tmp_path):
+    report = build(tmp_path, fxb(), buildings=WITH_FXB)
+    assert (report.problems, report.stage) == ([], "package")
+    con = package(tmp_path)
+    row = con.execute("SELECT * FROM buildings WHERE building_id = 'FXB'").fetchone()
+    node = con.execute("SELECT * FROM nodes WHERE node_id = ?", (row["destination_node_id"],)).fetchone()
+    assert (row["indoor_mapped"], node["floor_id"], (node["x"], node["y"])) == (0, None, (X + 60, Y + 2))
+    assert row["footprint"] is not None
+    assert [tuple(r) for r in con.execute("SELECT destination_node_id FROM buildings WHERE indoor_mapped = 1")] == [(None,), (None,)]
+    names = {key for (key,) in con.execute("SELECT name_key FROM building_names WHERE building_id = 'FXB'")}
+    assert names == {"fxb", "francoisxavierbagnoudbuilding"}
+    assert con.execute("SELECT value FROM manifest WHERE key = 'buildings'").fetchone()[0] == "DOW,GGBL"
+
+
+def test_a_pin_adds_no_node_or_edge(tmp_path):
+    build(tmp_path / "plain", outdoor())
+    build(tmp_path / "pinned", fxb(), buildings=WITH_FXB)
+    counts = lambda root: [package(root).execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("nodes", "edges")]
+    assert counts(tmp_path / "plain") == counts(tmp_path / "pinned")
+
+
+PIN_BROKEN = {
+    "R24 no pin": (lambda o: o.remove(FXB_PIN), (OUT, "destinations", None)),
+    "R24 two pins": (lambda o: o.append(pin("FXB", 60, -8)), (OUT, "destinations", None)),
+    "R24 pin on a mapped building": (lambda o: o.append(pin("GGBL", 42, 0)), (OUT, "destinations", 2)),
+    "R24 unknown code": (lambda o: o.append(pin("XYZ", 60, -8)), (OUT, "destinations", 2)),
+    "R24 pin off a line end": (lambda o: o.__setitem__(o.index(FXB_PIN), pin("FXB", 55, 2)), (OUT, "destinations", 1)),
+    "R24 pin on a private line": (lambda o: o.extend([path((70, 2), (75, 2), access="private"),
+                                                      pin("XYZ", 75, 2)]), (OUT, "destinations", 2)),
+    "R23 footprint with no CSV row": (lambda o: o.append(footprint("XYZ", (80, 80), (90, 80), (90, 90))), (OUT, "footprints", 4)),
+}
+
+
+@pytest.mark.parametrize("name", PIN_BROKEN)
+def test_each_pin_rule_rejects(tmp_path, name):
+    change, (file, layer, fid) = PIN_BROKEN[name]
+    report = build(tmp_path, fxb(change), buildings=WITH_FXB)
+    assert report.stage == "VCN-1"
+    assert name.split()[0] in rules(report), report.problems
+    assert any((p.file, p.layer, p.fid, p.rule) == (file, layer, fid, name.split()[0]) for p in report.problems), report.problems

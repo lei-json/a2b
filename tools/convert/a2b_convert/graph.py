@@ -683,6 +683,13 @@ def derive(src: Source, floors: dict, pairs: list[dict]) -> tuple[dict[str, list
     vertical_edges, links, landings = verticals(src, floors, features)
     nodes, edges, id_problems = assign_ids(nodes, edges + crossings + vertical_edges)
     problems += doorway_problems + id_problems + connectivity(nodes, edges)
+    # CX-A2: R24 puts each pin on an outdoor line end, so its node already exists; floor nodes are never a pin's,
+    # because a line end merged into an entrance belongs to the door.
+    outdoor_nodes = [node for node in nodes if node["floor_id"] is None]
+    destinations = {pin.attrs["building_code"]: node["node_id"]
+                    for pin in (src.outdoor.layers["destinations"] if src.outdoor else [])
+                    if pin.geom is not None and pin.attrs.get("building_code")
+                    for node in outdoor_nodes if math.dist((node["x"], node["y"]), (pin.geom.x, pin.geom.y)) <= MERGE}
 
     with_node_id = lambda rows: [row | {"node_id": row["node"]["node_id"]} for row in rows]
     return {
@@ -694,4 +701,5 @@ def derive(src: Source, floors: dict, pairs: list[dict]) -> tuple[dict[str, list
         "vertical_links": links,
         "vertical_landings": with_node_id(landings),
         "entrances": with_node_id(entrances),
+        "destinations": destinations,
     }, problems

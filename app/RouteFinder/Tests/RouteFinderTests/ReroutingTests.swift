@@ -473,7 +473,8 @@ private func sessionWithOptions(_ search: RouteSearch) throws -> (session: Sessi
     }
     #expect(rejectedAtTripStart > 0)
     #expect(resolved > rejectedAtTripStart)
-    let footprint = try #require(outline(graph.directory.buildings.first?.footprint))
+    // A mapped building, since CX-A2's unmapped outlines never ask for a room.
+    let footprint = try #require(outline(graph.directory.buildings.first { $0.indoorMapped }?.footprint))
     let (sumX, sumY) = footprint.dropLast().reduce((0.0, 0.0)) { ($0.0 + $1.x, $0.1 + $1.y) }
     let centre = MapPoint(x: sumX / Double(footprint.count - 1), y: sumY / Double(footprint.count - 1))
     if insideOutline(centre, footprint), case .selectRoom = resolver.resolve(reroutePoint: centre) {} else if insideOutline(centre, footprint) {

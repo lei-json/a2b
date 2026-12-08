@@ -226,6 +226,71 @@ private enum EntranceTestError: Error { case unresolved }
     let graph = MapGraph(nodes: nodes, edges: base.edges.filter { ids.contains($0.fromNode) && ids.contains($0.toNode) },
         floors: base.floors, landings: [], checksum: base.checksum, directory: base.directory)
     let (resolver, _) = try entranceResolver(graph)
-    #expect(resolver.resolve(roomID: "B-101", from: Endpoint(node: 1)) == .unresolved(.noReachableEntrance))
-    #expect(resolver.resolve(text: "Beta 999", from: Endpoint(node: 1)) == .unresolved(.noReachableEntrance))
+    // CX-A2: with no marked entrance and no pinned door, there is no destination to route to.
+    #expect(resolver.resolve(roomID: "B-101", from: Endpoint(node: 1)) == .unresolved(.noDestinationData))
+    #expect(resolver.resolve(text: "Beta 999", from: Endpoint(node: 1)) == .unresolved(.noDestinationData))
+}
+
+/// CX-A2: the synthetic building without doors, with its main door pinned at junction 6.
+private func pinnedGraph() -> MapGraph {
+    let base = entranceGraph(indoorMapped: false)
+    let nodes = base.nodes.filter { $0.kind != .entrance }
+    let ids = Set(nodes.map(\.nodeID))
+    let directory = MapDirectory(buildings: [Building(buildingID: "B", name: "Beta", footprint: nil, indoorMapped: false,
+                                                      destinationNodeID: 6)],
+                                 names: base.directory.names, rooms: base.directory.rooms, aliases: base.directory.aliases)
+    return MapGraph(nodes: nodes, edges: base.edges.filter { ids.contains($0.fromNode) && ids.contains($0.toNode) },
+                    floors: base.floors, landings: [], checksum: base.checksum, directory: directory)
+}
+
+@Test func anUnmappedBuildingWithoutDoorsResolvesToItsPinnedNode() throws {
+    let (resolver, search) = try entranceResolver(pinnedGraph())
+    let expected = ResolvedEndpoint(type: .outdoorPoint, endpoint: Endpoint(node: 6), room: nil, noIndoorDirections: true)
+    #expect(resolver.resolve(text: "Beta", from: Endpoint(node: 1)) == .resolved(expected))
+    // A room number in an unmapped building arrives at the same door, carrying the room it named.
+    guard case .resolved(let room) = resolver.resolve(text: "Beta 101", from: Endpoint(node: 1)) else {
+        Issue.record("Beta 101 did not resolve")
+        return
+    }
+    #expect(room.endpoint == Endpoint(node: 6) && room.room?.roomID == "B-101" && room.noIndoorDirections)
+    // The pin is never moved by constraints: the route search, not the resolver, applies them.
+    #expect(resolver.resolve(buildingID: "B", from: Endpoint(node: 1), constraints: Constraints(stepFree: true)) == .resolved(expected))
+    #expect(resolver.resolve(buildingID: "B", from: nil) == .unresolved(.startingPointRequired))
+    #expect(resolver.resolve(buildingID: "B", from: Endpoint(node: 6)) == .alreadyThere(buildingID: "B"))
+    let path = try #require(search.baselineRoute(from: Endpoint(node: 1), to: expected.endpoint, constraints: Constraints()).path)
+    #expect(path.nodeIDs.last == 6)
+    #expect(path.instructions(in: pinnedGraph()).last?.text == "Arrive at Beta")
+}
+
+@Test func everyRealUnmappedBuildingIsReachableAtItsPin() throws {
+    let (graph, search) = try loadFinder("A2B_PACKAGE")
+    let resolver = EndpointResolver(graph: graph, search: search)
+    let unmapped = graph.directory.buildings.filter { !$0.indoorMapped }
+    #expect(unmapped.count == 17)
+    let origin = try #require(graph.directory.rooms.first { $0.roomID == "GGBL-1640" }).nodeID
+    for building in unmapped {
+        let node = try #require(building.destinationNodeID, "\(building.buildingID) has no pinned door")
+        guard case .resolved(let endpoint) = resolver.resolve(text: building.name, from: Endpoint(node: origin)) else {
+            Issue.record("\(building.buildingID) did not resolve")
+            continue
+        }
+        #expect(endpoint.endpoint == Endpoint(node: node) && endpoint.type == .outdoorPoint)
+        let path = try #require(search.baselineRoute(from: Endpoint(node: origin), to: endpoint.endpoint, constraints: Constraints()).path,
+                                "no route to \(building.buildingID)")
+        #expect(path.instructions(in: graph).last?.text == "Arrive at \(building.name)")
+    }
+}
+
+@Test func aFixByAnUnmappedOutlineStillSnapsOutdoors() throws {
+    let (graph, search) = try loadFinder("A2B_PACKAGE")
+    let resolver = EndpointResolver(graph: graph, search: search)
+    // FXB's pinned door lies on its outline, where a fix would have asked for a room before CX-A2 listed FXB.
+    let fxb = try #require(graph.directory.buildings.first { $0.buildingID == "FXB" })
+    let door = try #require(graph.nodes.first { $0.nodeID == fxb.destinationNodeID })
+    let fix = LocationFix(point: MapPoint(x: door.x, y: door.y), accuracyM: 5, sampledAt: .now)
+    guard case .resolved(let start) = resolver.resolve(fix: fix) else {
+        Issue.record("a fix at FXB's door did not resolve outdoors: \(resolver.resolve(fix: fix))")
+        return
+    }
+    #expect(start.type == .outdoorPoint)
 }

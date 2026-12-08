@@ -168,7 +168,10 @@ extension RoutePath {
         let target = destination ?? nodes[lastNode].flatMap { node in node.kind == .room ? node.refID.flatMap { rooms[$0] } : nil }
         let arrival = target.map { room in
             "Arrive at room \(room.number)\(room.suiteParent.flatMap { rooms[$0] }.map { ", inside \($0.number)" } ?? "")"
-        } ?? "Arrive at your destination"
+        } ?? buildingNames.first { id, _ in
+            // CX-A2: a route to a building without an indoor map ends on the node pinned at its door.
+            graph.directory.buildings.contains { $0.buildingID == id && !$0.indoorMapped && $0.destinationNodeID == lastNode }
+        }.map { "Arrive at \($0.value)" } ?? "Arrive at your destination"
         return [RouteInstruction(kind: .start, text: "Start along the route", edgeOccurrences: [], distanceM: 0, timeMS: 0,
                                  floorLabel: floor(firstNode)?.label, floorID: floor(firstNode)?.floorID, landmark: landmark(endingAt: firstNode))]
             + steps

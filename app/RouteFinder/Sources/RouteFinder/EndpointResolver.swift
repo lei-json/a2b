@@ -35,6 +35,7 @@ public enum UnresolvedReason: String, Sendable, Hashable {
     case unsupportedCRS = "unsupported_coordinate_system"
     case noSelectableRooms = "no_selectable_rooms"
     case roomLocationUnavailable = "room_location_unavailable"
+    case noDestinationData = "no_destination_data"
 
     public var message: String {
         switch self {
@@ -47,6 +48,7 @@ public enum UnresolvedReason: String, Sendable, Hashable {
         case .unsupportedCRS: "This map can't be used for that location. Choose a room instead."
         case .noSelectableRooms: "No rooms are available nearby, so indoor directions aren't available here."
         case .roomLocationUnavailable: "We don't have a location for this room."
+        case .noDestinationData: "We don't have a walking destination for this building yet."
         }
     }
 }
@@ -72,7 +74,7 @@ public enum SearchSuggestion: Sendable, Hashable {
 public struct EndpointResolver: Sendable {
     let graph: MapGraph
     let search: RouteSearch
-    private let buildingOutlines: [(id: String, ring: [MapPoint]?)]
+    private let buildingOutlines: [(id: String, ring: [MapPoint]?, indoorMapped: Bool)]
     let rooms: [String: Room]
     let aliases: [String: [String]]
     let names: [String: [String]]
@@ -84,7 +86,7 @@ public struct EndpointResolver: Sendable {
     public init(graph: MapGraph, search: RouteSearch) {
         self.graph = graph
         self.search = search
-        buildingOutlines = graph.directory.buildings.map { ($0.buildingID, outline($0.footprint)) }
+        buildingOutlines = graph.directory.buildings.map { ($0.buildingID, outline($0.footprint), $0.indoorMapped) }
         rooms = Dictionary(uniqueKeysWithValues: graph.directory.rooms.map { ($0.roomID, $0) })
         aliases = Dictionary(grouping: graph.directory.aliases, by: \.key).mapValues { $0.map(\.roomID) }
         names = Dictionary(grouping: graph.directory.names, by: \.key).mapValues { $0.map(\.buildingID) }
@@ -255,6 +257,16 @@ public struct EndpointResolver: Sendable {
         if search.isInside(origin, building: buildingID, constraints: constraints) {
             return .alreadyThere(buildingID: buildingID)
         }
+        // CX-A2: a building with no traced door is reached at the node a person pinned at its main door. Only a building
+        // without any marked entrance falls back, so step-free filtering never quietly swaps in an untraced door.
+        if entrances(where: { $0 == buildingID }).isEmpty {
+            guard let nodeID = building.destinationNodeID, nodes[nodeID] != nil else {
+                return .unresolved(.noDestinationData)
+            }
+            if case .nodes(let starts, _) = origin.place, starts == [nodeID] { return .alreadyThere(buildingID: buildingID) }
+            return .resolved(ResolvedEndpoint(type: .outdoorPoint, endpoint: Endpoint(node: nodeID), room: room,
+                                              noIndoorDirections: !building.indoorMapped))
+        }
         guard let endpoint = search.entranceDestination(from: origin, building: buildingID, constraints: constraints) else {
             return .unresolved(.noReachableEntrance)
         }
@@ -292,7 +304,10 @@ public struct EndpointResolver: Sendable {
         guard graph.crs == "EPSG:32617" else { return .unresolved(.unsupportedCRS) }
         guard point.x.isFinite, point.y.isFinite else { return .unresolved(.invalidCoordinates) }
         // Check the original reading before looking for a mapped path. An outdoor start needs a path within 20 metres.
-        let nearby = buildingOutlines.compactMap { id, ring in ring.flatMap { inBuilding(point, $0) ? id : nil } }.sorted()
+        // Only buildings with rooms to pick: a fix by an unmapped outline (CX-A2) is someone walking past, so it snaps outdoors.
+        let nearby = buildingOutlines.compactMap { id, ring, indoorMapped in
+            indoorMapped ? ring.flatMap { inBuilding(point, $0) ? id : nil } : nil
+        }.sorted()
         if !nearby.isEmpty {
             let selectable = nearby.filter { buildingID in
                 graph.directory.rooms.contains { room in

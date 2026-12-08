@@ -44,6 +44,7 @@ REQUIRED = {
     "connectors": ("building", "floor_label", "connector_id", "access", "step_free"),
     "entrances": ("building", "floor_label", "entrance_id", "step_free"),
     "footprints": ("building_code",),
+    "destinations": ("building_code",),
 }
 # Outdoor lines must carry a surveyed `covered` (the on-foot review).
 REQUIRED_BY_KIND = {"outdoor": ("covered",)}
@@ -67,6 +68,7 @@ ALLOWED = {
     "connectors": {"connector_id": CONNECTOR_ID, "access": PUBLIC_PRIVATE, "step_free": YES_NO},
     "entrances": {"entrance_id": ENTRANCE_ID, "step_free": YES_NO, "exit_only": YES_NO},
     "footprints": {},
+    "destinations": {},
 }
 
 
@@ -435,13 +437,19 @@ def check_doors(lines: list[Feature], entrances: list[Feature]) -> list[Problem]
 def check_footprints(src: Source, outdoor: FloorFile, entrances: list[Feature]) -> list[Problem]:
     """R23. Footprints of buildings with no floor file are ignored until CX-A2. GGBL and Dow share a wall and Dow's
     hallways run up to 2 cm outside its outline, so nothing here uses zero tolerance."""
+    # CX-A2: every buildings.csv row is a destination, so each needs its outline, mapped inside or not.
     traced = {floor_file.building for floor_file in src.files if floor_file.building}
-    footprints = group_by((footprint for footprint in outdoor.layers["footprints"] if footprint.geom is not None
-                           and footprint.attrs.get("building_code") in traced),
+    listed = traced | {row["building_id"] for row in src.buildings if row.get("building_id")}
+    coded = [footprint for footprint in outdoor.layers["footprints"]
+             if footprint.geom is not None and footprint.attrs.get("building_code")]
+    footprints = group_by((footprint for footprint in coded if footprint.attrs["building_code"] in listed),
                           lambda footprint: footprint.attrs["building_code"])
     problems = [Problem(outdoor.name, "footprints", None, "R23",
                         f"{building} has {len(footprints.get(building, []))} footprints; it needs exactly one")
-                for building in sorted(traced) if len(footprints.get(building, [])) != 1]
+                for building in sorted(listed) if len(footprints.get(building, [])) != 1]
+    problems += [Problem(footprint.file, footprint.layer, footprint.fid, "R23",
+                         f"building_code {footprint.attrs['building_code']} has no buildings.csv row")
+                 for footprint in coded if footprint.attrs["building_code"] not in listed]
     for footprint in (footprint for group in footprints.values() for footprint in group):
         bad = lambda message: problems.append(Problem(footprint.file, footprint.layer, footprint.fid, "R23", message))
         if not footprint.geom.is_valid:
@@ -497,6 +505,35 @@ def overlaps(lines: list[Feature], geoms: np.ndarray, tree: STRtree) -> list[Pro
     return warnings
 
 
+def check_pins(src: Source, outdoor: FloorFile, lines: list[Feature]) -> list[Problem]:
+    """R24. A building without an indoor map is reached at one pin a person placed at its main door, on an outdoor line
+    end so VCN-3 already makes it a node. A pin on a mapped building would bypass its traced entrances."""
+    traced = {floor_file.building for floor_file in src.files if floor_file.building}
+    listed = {row["building_id"] for row in src.buildings if row.get("building_id")}
+    pins = [pin for pin in outdoor.layers["destinations"] if pin.geom is not None and pin.attrs.get("building_code")]
+    by_code = group_by(pins, lambda pin: pin.attrs["building_code"])
+    problems = [Problem(outdoor.name, "destinations", None, "R24",
+                        f"{building} has {len(by_code.get(building, []))} pins; a building without floor files needs "
+                        "exactly one at its main door")
+                for building in sorted(listed - traced) if len(by_code.get(building, [])) != 1]
+    end_lines = [(line, Point(xy)) for line in lines for xy in (line.geom.coords[0], line.geom.coords[-1])]
+    for pin in pins:
+        code = pin.attrs["building_code"]
+        bad = lambda message: problems.append(Problem(pin.file, pin.layer, pin.fid, "R24", message))
+        if code in traced:
+            bad(f"{code} has floor files, so it is reached through its traced entrances; delete the pin")
+        elif code not in listed:
+            bad(f"building_code {code} has no buildings.csv row")
+        at_end = [line for line, end in end_lines if end.distance(pin.geom) <= MERGE]
+        if not at_end:
+            bad("is not on the end of an outdoor line; snap it onto a line end at the door")
+        elif all(line.attrs.get("access") != "public" for line in at_end):
+            bad("its line end touches no public outdoor line")
+        if any(other is not pin and other.geom.distance(pin.geom) <= MERGE for other in pins):
+            bad("shares its line end with another pin")
+    return problems
+
+
 def inside_footprints(lines: list[Feature], outdoor: FloorFile) -> list[Problem]:
     """W-inside: only a warning, because arcades and building passages are legitimate."""
     shrunk = [footprint.geom.buffer(-INSIDE_M) for footprint in outdoor.layers["footprints"]
@@ -513,7 +550,7 @@ def check_outdoor(src: Source, outdoor: FloorFile, entrances: list[Feature]) -> 
     lines = hallway_lines(outdoor)
     geoms = np.array([line.geom for line in lines], dtype=object)
     tree = STRtree(geoms)
-    problems = check_doors(lines, entrances) + check_footprints(src, outdoor, entrances)
+    problems = check_doors(lines, entrances) + check_footprints(src, outdoor, entrances) + check_pins(src, outdoor, lines)
     warnings = missed_snaps(lines, geoms, tree) + near_vertices(outdoor, geoms) + overlaps(lines, geoms, tree)
     warnings += outdoor_crossings(lines, geoms, tree) + unjoined_touches(lines, geoms, tree)
     return problems, warnings + inside_footprints(lines, outdoor)
