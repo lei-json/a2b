@@ -187,7 +187,7 @@ private func session(to room: String, positioning: NavigationSession.Positioning
 @Test func theWheelchairOptionExplainsATripItCantRoute() throws {
     let (graph, search) = try loadFinder("A2B_PACKAGE")
     // The only public room with no step-free route from here.
-    let target = try #require(graph.directory.rooms.first { $0.roomID == "GGBL-1416" })
+    let target = try #require(graph.directory.rooms.first { $0.roomID == "GGBL-1410" })
     let destination = ResolvedEndpoint(type: .indoorRoom, endpoint: Endpoint(node: target.nodeID), room: target)
     let result = NavigationSession.plan(origin: eastOfGGBL, destination: destination, constraints: Constraints(stepFree: true),
                                         positioning: manual, search: search, now: now)
