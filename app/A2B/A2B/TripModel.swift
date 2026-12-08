@@ -8,6 +8,7 @@ import RouteFinder
 struct LaunchOptions {
     var fixedStart: MapPoint?
     var logsWalk = false
+    var fakesRain = false
 
     init(arguments: [String] = ProcessInfo.processInfo.arguments) {
         // Xcode passes a scheme argument with spaces as separate words only sometimes, so both spellings work.
@@ -18,6 +19,7 @@ struct LaunchOptions {
         let coordinates = value(after: "--start")?.split(separator: ",").compactMap { Double($0) } ?? []
         fixedStart = coordinates.count == 2 ? MapPoint(x: coordinates[0], y: coordinates[1]) : nil
         logsWalk = words.contains("--log-walk")
+        fakesRain = words.contains("--rain")
     }
 }
 

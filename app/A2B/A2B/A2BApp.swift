@@ -12,7 +12,13 @@ struct A2BApp: App {
         let endpoint = Bundle.main.object(forInfoDictionaryKey: "A2BPreferenceProxyURL") as? String
         let interpreter = endpoint.flatMap { URL(string: $0) }.flatMap { PreferenceInterpreter(proxyURL: $0) }
         guard let archive = try? SessionArchive() else { return nil }
-        guard let model = try? TripModel(weather: CampusWeather(provider: .annArborNWS),
+        let launch = LaunchOptions()
+        // The demo can't wait for rain, so `--rain` stands in a fresh moderate-rain reading (discomfort 0.6) for the NWS one.
+        let provider = launch.fakesRain ? WeatherProvider { _, _ in
+            WeatherObservation(observedAt: .now, temperatureC: 12, precipKind: .rain, precipIntensity: .moderate,
+                               provider: "demo")
+        } : .annArborNWS
+        guard let model = try? TripModel(launch: launch, weather: CampusWeather(provider: provider),
                                          preferenceInterpreter: interpreter, archive: archive) else { return nil }
         return (model, MapScene(graph: model.graph))
     }()
