@@ -27,40 +27,27 @@ public enum LocationReading: Sendable, Hashable {
     case unusable
 }
 
-/// Where fixes come from. Both are plain streams, so filming can swap a noisy campus GPS for a saved walk without the
-/// session or the UI knowing. The app must declare `NSLocationWhenInUseUsageDescription`.
-extension AsyncStream<LocationReading> {
+/// The app must declare `NSLocationWhenInUseUsageDescription`.
+extension LocationReading {
     /// Invalid coordinates are reported so a GPS start or deviation countdown can stop.
-    public static func live() -> Self {
-        AsyncStream { continuation in
-            let task = Task {
-                // Held for as long as updates run; macOS has no such session, and the package also builds there for tests.
-                #if os(iOS)
-                // Keep the While Using request alive while `for try await` waits for phone updates.
-                let authorization = CLServiceSession(authorization: .whenInUse)
-                defer { withExtendedLifetime(authorization) {} }
-                #endif
-                do {
-                    for try await update in CLLocationUpdate.liveUpdates(.otherNavigation) {
-                        if update.authorizationDenied || update.authorizationDeniedGlobally || update.authorizationRestricted
-                            || update.accuracyLimited {
-                            continuation.yield(.unusable)
-                            continue
-                        }
-                        guard let location = update.location else { continue }
-                        guard let point = MapPoint.location(latitude: location.coordinate.latitude,
-                                                            longitude: location.coordinate.longitude) else {
-                            continuation.yield(.unusable)
-                            continue
-                        }
-                        continuation.yield(.fix(LocationFix(point: point, accuracyM: location.horizontalAccuracy,
-                                                            sampledAt: location.timestamp)))
-                    }
-                } catch {}
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
+    /// Updates without a location or a permission problem are ignored.
+    public init?(update: CLLocationUpdate) {
+        if update.authorizationDenied || update.authorizationDeniedGlobally || update.authorizationRestricted
+            || update.accuracyLimited {
+            self = .unusable
+            return
         }
+
+        guard let location = update.location else { return nil }
+
+        guard let point = MapPoint.location(latitude: location.coordinate.latitude,
+                                            longitude: location.coordinate.longitude) else {
+            self = .unusable
+            return
+        }
+
+        self = .fix(LocationFix(point: point, accuracyM: location.horizontalAccuracy,
+                                sampledAt: location.timestamp))
     }
 
     // Re-stamps each fix as it plays, because NAV-6 refuses a sample that is more than 2 s old.

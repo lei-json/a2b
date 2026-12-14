@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import MapStore
 import Observation
@@ -157,7 +158,7 @@ final class TripModel {
     // Core Location can deliver a cached sample after a retry. Wait for a sample newer than the request.
     @ObservationIgnored private var retryAfter: Date?
     @ObservationIgnored private var locationUnusable = false
-    /// One loop only: an `AsyncStream` splits its elements between consumers, so everything reads from here.
+    /// One location loop supplies both the starting location and active navigation.
     @ObservationIgnored private var locationLoop: Task<Void, Never>?
     @ObservationIgnored private var walkLog: FileHandle?
     /// Doors the user said they didn't use this trip, so standing near one doesn't ask again.
@@ -807,7 +808,7 @@ final class TripModel {
     /// outdoor arrival. The session itself still ignores positions until Go.
     func beginLocating() {
         if launch.logsWalk { openWalkLog() }
-        guard launch.fixedStart != nil else { return consume(.live()) }
+        guard launch.fixedStart != nil else { return consumeLiveUpdates() }
         latestFix = fixedStartFix
     }
 
@@ -819,12 +820,22 @@ final class TripModel {
         latestFix.flatMap { (0...LocationFix.maximumAge).contains(Date.now.timeIntervalSince($0.sampledAt)) ? $0 : nil }
     }
 
-    private func consume(_ feed: AsyncStream<LocationReading>) {
+    private func consumeLiveUpdates() {
         locationLoop?.cancel()
         locationLoop = Task {
-            for await reading in feed {
-                acceptReading(reading)
-            }
+            // Keep the While Using request alive while `for try await` waits for phone updates.
+            let authorization = CLServiceSession(authorization: .whenInUse)
+            defer { withExtendedLifetime(authorization) {} }
+
+            do {
+                for try await update in CLLocationUpdate.liveUpdates(.otherNavigation) {
+                    guard !Task.isCancelled else { return }
+
+                    if let reading = LocationReading(update: update) {
+                        acceptReading(reading)
+                    }
+                }
+            } catch {}
         }
     }
 
